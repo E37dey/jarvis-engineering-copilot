@@ -17,6 +17,7 @@ import PrinterWindow from './components/PrinterWindow';
 import SettingsWindow from './components/SettingsWindow';
 import JarvisBoot from './components/JarvisBoot';
 import JarvisHud from './components/JarvisHud';
+import JarvisTelemetry from './components/JarvisTelemetry';
 
 
 
@@ -1354,6 +1355,15 @@ function App() {
 
             {/* Ambient holographic HUD frame (grid, scanlines, corner brackets) */}
             <JarvisHud />
+
+            {/* Side telemetry HUD (real CPU/MEM/uptime + status) */}
+            <JarvisTelemetry
+                fps={fps}
+                status={status}
+                isConnected={isConnected}
+                isMuted={isMuted}
+                printerCount={printerCount}
+            />
 
             {/* Logic: Show AuthLock if we are NOT authenticated AND (Lock Screen is visible OR Auth is Enabled) 
                 Actually, simpler: isLockScreenVisible is the source of truth for visibility.
