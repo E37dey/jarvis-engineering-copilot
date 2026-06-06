@@ -248,8 +248,9 @@ class AudioLoop:
         # discarded and we speak the output transcription through ElevenLabs.
         self.voice = JarvisVoice()
         self.use_elevenlabs = self.voice.enabled
-        self._tts_turn_text = ""      # accumulates JARVIS's spoken text for the current turn
-        self._speech_gen = 0          # bumped on interruption to cancel in-flight speech
+        self._tts_pending = ""        # buffers streaming text until a full sentence is ready
+        self._speech_queue = None     # queue of sentences for the single serialized speech worker
+        self._speech_gen = 0          # bumped on interruption to cancel queued/in-flight speech
 
         self.audio_in_queue = None
         self.out_queue = None
@@ -333,50 +334,76 @@ class AudioLoop:
             print(f"[ADA DEBUG] [WARN] Confirmation Request {request_id} not found in pending dict. Keys: {list(self._pending_confirmations.keys())}")
 
     def clear_audio_queue(self):
-        """Clears the queue of pending audio chunks to stop playback immediately."""
+        """Stop playback immediately: cancel in-flight speech, drop queued sentences,
+        and empty the PCM playback buffer. Called when the user interrupts."""
         try:
-            self._speech_gen += 1  # cancel any in-flight ElevenLabs speech
+            self._speech_gen += 1  # invalidate current + queued speech
+            self._tts_pending = ""
+            # Drop any sentences waiting to be spoken
+            if self._speech_queue is not None:
+                while not self._speech_queue.empty():
+                    try:
+                        self._speech_queue.get_nowait()
+                    except Exception:
+                        break
             count = 0
             while not self.audio_in_queue.empty():
                 self.audio_in_queue.get_nowait()
                 count += 1
             if count > 0:
-                print(f"[ADA DEBUG] [AUDIO] Cleared {count} chunks from playback queue due to interruption.")
+                print(f"[ADA DEBUG] [AUDIO] Cleared {count} chunks from playback queue due to interruption.", flush=True)
         except Exception as e:
-            print(f"[ADA DEBUG] [ERR] Failed to clear audio queue: {e}")
+            print(f"[ADA DEBUG] [ERR] Failed to clear audio queue: {e}", flush=True)
 
-    async def _speak(self, text):
-        """Synthesize `text` via ElevenLabs and stream PCM into the playback queue.
-        Interruptible: if _speech_gen changes (user spoke / queue cleared), stop.
+    def enqueue_speech(self, text):
+        """Queue text for the serialized speech worker (one sentence at a time)."""
+        if self.use_elevenlabs and text and text.strip() and self._speech_queue is not None:
+            self._speech_queue.put_nowait(text.strip())
 
-        ElevenLabs streams arbitrary-length HTTP chunks, but the output stream is
-        16-bit (2 bytes/sample). We carry any stray odd byte across chunks and
-        coalesce into ~4 KB blocks so playback is sample-aligned and smooth —
-        otherwise a single odd-length chunk shifts every later sample -> white noise.
-        """
-        gen = self._speech_gen
-        BLOCK = 4096  # bytes (~85 ms at 24kHz/16-bit mono)
-        buf = bytearray()
-        try:
-            print(f"[VOICE] Speaking: {text[:80]!r}")
-            async for chunk in self.voice.synthesize(text):
-                if gen != self._speech_gen:
-                    print("[VOICE] Speech interrupted.")
-                    return
-                buf.extend(chunk)
-                # Emit full, 2-byte-aligned blocks; keep the remainder buffered.
-                while len(buf) >= BLOCK:
-                    n = BLOCK - (BLOCK % 2)
-                    if self.audio_in_queue is not None:
-                        self.audio_in_queue.put_nowait(bytes(buf[:n]))
-                    del buf[:n]
-            # Flush remaining whole samples (drop a trailing odd byte if any)
-            if gen == self._speech_gen and self.audio_in_queue is not None:
-                tail = len(buf) - (len(buf) % 2)
-                if tail:
-                    self.audio_in_queue.put_nowait(bytes(buf[:tail]))
-        except Exception as e:
-            print(f"[VOICE] _speak error: {type(e).__name__}: {e}")
+    def flush_sentences(self, final=False):
+        """Move complete sentences from the streaming buffer into the speech queue.
+        Speaking per-sentence lets JARVIS start talking before the full turn ends."""
+        import re
+        if not self.use_elevenlabs:
+            return
+        if final:
+            if self._tts_pending.strip():
+                self.enqueue_speech(self._tts_pending)
+            self._tts_pending = ""
+            return
+        # Split on sentence terminators; keep the trailing partial sentence buffered.
+        parts = re.split(r'(?<=[.!?])\s+', self._tts_pending)
+        if len(parts) > 1:
+            for p in parts[:-1]:
+                self.enqueue_speech(p)
+            self._tts_pending = parts[-1]
+
+    async def _speech_worker(self):
+        """Single consumer: synthesizes queued sentences one at a time so utterances
+        never overlap. ElevenLabs streams odd-length HTTP chunks; we carry the stray
+        byte and emit 2-byte-aligned ~4KB blocks (else samples shift -> white noise)."""
+        BLOCK = 4096  # ~85 ms at 24kHz/16-bit mono
+        while True:
+            text = await self._speech_queue.get()
+            if not text or not text.strip():
+                continue
+            gen = self._speech_gen
+            buf = bytearray()
+            try:
+                print(f"[VOICE] Speaking: {text[:80]!r}", flush=True)
+                async for chunk in self.voice.synthesize(text):
+                    if gen != self._speech_gen:
+                        break  # interrupted
+                    buf.extend(chunk)
+                    while len(buf) >= BLOCK:
+                        self.audio_in_queue.put_nowait(bytes(buf[:BLOCK]))
+                        del buf[:BLOCK]
+                if gen == self._speech_gen:
+                    tail = len(buf) - (len(buf) % 2)
+                    if tail:
+                        self.audio_in_queue.put_nowait(bytes(buf[:tail]))
+            except Exception as e:
+                print(f"[VOICE] speech_worker error: {type(e).__name__}: {e}", flush=True)
 
     async def send_frame(self, frame_data):
         # Update the latest frame payload
@@ -748,9 +775,10 @@ class AudioLoop:
                                         if self.on_transcription:
                                              self.on_transcription({"sender": "ADA", "text": delta})
 
-                                        # Accumulate for ElevenLabs TTS at turn end
+                                        # Stream into ElevenLabs per-sentence (low latency)
                                         if self.use_elevenlabs:
-                                            self._tts_turn_text += delta
+                                            self._tts_pending += delta
+                                            self.flush_sentences()
 
                                         # Buffer for Logging
                                         if self.chat_buffer["sender"] != "ADA":
@@ -1170,12 +1198,8 @@ class AudioLoop:
                 self.flush_chat()
 
                 if self.use_elevenlabs:
-                    # Speak the turn's text through ElevenLabs (background task so the
-                    # receive loop stays responsive to the next user turn).
-                    text = self._tts_turn_text.strip()
-                    self._tts_turn_text = ""
-                    if text:
-                        asyncio.create_task(self._speak(text))
+                    # Flush any trailing partial sentence to the speech worker.
+                    self.flush_sentences(final=True)
                 else:
                     # Native-audio path: drop any leftover chunks at turn end.
                     while not self.audio_in_queue.empty():
@@ -1248,6 +1272,8 @@ class AudioLoop:
 
                     self.audio_in_queue = asyncio.Queue()
                     self.out_queue = asyncio.Queue(maxsize=10)
+                    self._speech_queue = asyncio.Queue()
+                    self._tts_pending = ""
 
                     tg.create_task(self.send_realtime())
                     tg.create_task(self.listen_audio())
@@ -1260,6 +1286,8 @@ class AudioLoop:
 
                     tg.create_task(self.receive_audio())
                     tg.create_task(self.play_audio())
+                    if self.use_elevenlabs:
+                        tg.create_task(self._speech_worker())
 
                     # Handle Startup vs Reconnect Logic
                     if not is_reconnect:
