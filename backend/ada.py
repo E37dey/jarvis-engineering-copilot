@@ -187,8 +187,13 @@ tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web
 config = types.LiveConnectConfig(
     response_modalities=["AUDIO"],
     # We switch these from [] to {} to enable them with default settings
-    output_audio_transcription={}, 
+    output_audio_transcription={},
     input_audio_transcription={},
+    # Manual VAD: turn boundaries come from push-to-talk (activity_start/end),
+    # not from auto silence detection — reliable, no open-mic guessing.
+    realtime_input_config=types.RealtimeInputConfig(
+        automatic_activity_detection=types.AutomaticActivityDetection(disabled=True)
+    ),
     system_instruction=(
         "You are JARVIS — Just A Rather Very Intelligent System. "
         "You are a highly capable engineering co-pilot specialising in mechanical design and 3D printing. "
@@ -429,7 +434,46 @@ class AudioLoop:
     async def send_realtime(self):
         while True:
             msg = await self.out_queue.get()
-            await self.session.send(input=msg, end_of_turn=False)
+            try:
+                mime = msg.get("mime_type", "") if isinstance(msg, dict) else ""
+                if mime.startswith("audio"):
+                    # Manual-VAD realtime audio input (16 kHz mic PCM)
+                    await self.session.send_realtime_input(
+                        audio=types.Blob(data=msg["data"], mime_type="audio/pcm;rate=16000")
+                    )
+                elif mime.startswith("image"):
+                    # Vision frame (sent during a turn); data is base64 jpeg
+                    import base64 as _b64
+                    raw = msg["data"]
+                    if isinstance(raw, str):
+                        raw = _b64.b64decode(raw)
+                    await self.session.send_realtime_input(
+                        media=types.Blob(data=raw, mime_type="image/jpeg")
+                    )
+            except Exception as e:
+                print(f"[ADA] send_realtime error: {type(e).__name__}: {e}", flush=True)
+
+    async def begin_turn(self):
+        """Push-to-talk pressed: mark the start of a user turn (manual VAD)."""
+        if self.session:
+            try:
+                await self.session.send_realtime_input(activity_start=types.ActivityStart())
+            except Exception as e:
+                print(f"[PTT] begin_turn error: {e}", flush=True)
+
+    async def end_turn(self):
+        """Push-to-talk released: flush buffered mic audio, then mark turn end so
+        Gemini finalizes and replies."""
+        if self.out_queue is not None:
+            for _ in range(25):  # let buffered mic chunks drain (~0.5s max)
+                if self.out_queue.empty():
+                    break
+                await asyncio.sleep(0.02)
+        if self.session:
+            try:
+                await self.session.send_realtime_input(activity_end=types.ActivityEnd())
+            except Exception as e:
+                print(f"[PTT] end_turn error: {e}", flush=True)
 
     async def listen_audio(self):
         mic_info = pya.get_default_input_device_info()

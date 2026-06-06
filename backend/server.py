@@ -399,19 +399,22 @@ async def resume_audio(sid):
 
 @sio.event
 async def ptt_start(sid):
-    """Push-to-talk pressed: stop any JARVIS speech (barge-in) and open the mic."""
+    """Push-to-talk pressed: stop any JARVIS speech (barge-in), open the mic, and
+    mark the start of the user's turn (manual VAD)."""
     global audio_loop
     if audio_loop:
-        audio_loop.clear_audio_queue()   # stop JARVIS + reopen mic (resets half-duplex)
-        audio_loop.set_paused(False)
+        audio_loop.clear_audio_queue()       # stop JARVIS + reset half-duplex
+        await audio_loop.begin_turn()        # activity_start
+        audio_loop.set_paused(False)         # start streaming mic
         print("[PTT] Mic OPEN")
 
 @sio.event
 async def ptt_stop(sid):
-    """Push-to-talk released: close the mic so Gemini ends the turn and replies."""
+    """Push-to-talk released: stop the mic and mark turn end so Gemini replies."""
     global audio_loop
     if audio_loop:
-        audio_loop.set_paused(True)
+        audio_loop.set_paused(True)          # stop reading new mic audio
+        await audio_loop.end_turn()          # flush buffered audio + activity_end
         print("[PTT] Mic CLOSED")
 
 @sio.event
