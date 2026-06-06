@@ -833,9 +833,28 @@ class AudioLoop:
             except Exception as e:
                 print(f"[ADA DEBUG] [ERR] Print analysis failed: {e}")
 
+            # STEP-first multi-format export summary (text-to-cad inspired).
+            exports = cad_data.get("exports") or {}
+            export_summary = ""
+            if exports:
+                # Save the editable STEP master to the project alongside the STL.
+                step_path = exports.get("step")
+                if step_path:
+                    try:
+                        self.project_manager.save_cad_artifact(step_path, prompt + " (STEP master)")
+                    except Exception as e:
+                        print(f"[ADA DEBUG] [ERR] Could not save STEP artifact: {e}")
+                fmt_names = ", ".join(f.upper() for f in exports.keys())
+                export_summary = (f"\nExported {len(exports)} formats: {fmt_names}. "
+                                  "Mention that the editable STEP master is saved (opens in Fusion/SolidWorks), "
+                                  "plus STL/3MF for printing. " if step_path else
+                                  f"\nExported formats: {fmt_names}. ")
+                print(f"[ADA DEBUG] [EXPORT] {export_summary.strip()}")
+
             # Notify the model that the task is done - this triggers speech about completion
             completion_msg = ("System Notification: CAD generation is complete! The 3D model is now displayed. "
                               "Tell the user it's ready and, if there are any concerns, mention them briefly. "
+                              + export_summary
                               + (f"\n{dfm_summary}" if dfm_summary else ""))
             try:
                 await self.session.send(input=completion_msg, end_of_turn=True)
@@ -1437,10 +1456,18 @@ class AudioLoop:
                                             self.on_cad_data(cad_data)
                                             print(f"[ADA DEBUG] [SENT] Dispatch complete.")
                                         
-                                        # Save to Project
-                                        self.project_manager.save_cad_artifact("output.stl", f"Iteration: {prompt}")
-                                        
-                                        result_str = f"Successfully iterated design: {prompt}. The updated 3D model is now displayed."
+                                        # Save to Project (use the real generated path, not a literal)
+                                        self.project_manager.save_cad_artifact(
+                                            cad_data.get("file_path", "output.stl"), f"Iteration: {prompt}")
+                                        _iter_exports = cad_data.get("exports") or {}
+                                        _iter_step = _iter_exports.get("step")
+                                        if _iter_step:
+                                            try:
+                                                self.project_manager.save_cad_artifact(_iter_step, f"Iteration: {prompt} (STEP master)")
+                                            except Exception as e:
+                                                print(f"[ADA DEBUG] [ERR] Could not save iterated STEP: {e}")
+                                        _iter_fmts = (" Re-exported " + ", ".join(f.upper() for f in _iter_exports.keys()) + " (STEP master editable in CAD).") if _iter_exports else ""
+                                        result_str = f"Successfully iterated design: {prompt}. The updated 3D model is now displayed.{_iter_fmts}"
                                     else:
                                         print(f"[ADA DEBUG] [ERR] CadAgent iteration returned None.")
                                         result_str = f"Failed to iterate design with prompt: {prompt}"

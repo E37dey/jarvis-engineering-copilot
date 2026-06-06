@@ -50,6 +50,62 @@ class CadAgent:
             await asyncio.sleep(wait)
             return None
 
+    # Engineering interchange formats we emit from one build123d model
+    # (text-to-cad inspired: STEP is the editable, parametric "source of truth";
+    # STL/3MF feed slicers, GLB feeds the web viewer).
+    EXPORT_FORMATS = ("step", "stl", "3mf", "glb")
+
+    @staticmethod
+    def _export_paths(stl_path):
+        """Map the canonical STL output path to its sibling export paths."""
+        base = os.path.splitext(stl_path)[0]
+        return {"step": base + ".step", "stl": stl_path,
+                "3mf": base + ".3mf", "glb": base + ".glb"}
+
+    @classmethod
+    def _export_epilogue(cls, stl_path):
+        """Python appended to every generated script: re-export `result_part` to
+        all engineering formats. Each export is isolated in try/except so an
+        optional format (e.g. 3MF) can never abort a successful STEP/STL build.
+        Paths are emitted with !r so Windows backslashes are escaped correctly."""
+        p = cls._export_paths(stl_path)
+        return f'''
+
+# === JARVIS multi-format export (STEP-first; text-to-cad inspired) ===
+# `result_part` is defined by the generated model code above.
+try:
+    from build123d import export_step as _jx_step
+    _jx_step(result_part, {p["step"]!r}); print("[JARVIS-EXPORT] step ok")
+except Exception as _jx_e:
+    print("[JARVIS-EXPORT] step failed:", _jx_e)
+try:
+    from build123d import export_stl as _jx_stl
+    _jx_stl(result_part, {p["stl"]!r}); print("[JARVIS-EXPORT] stl ok")
+except Exception as _jx_e:
+    print("[JARVIS-EXPORT] stl failed:", _jx_e)
+try:
+    from build123d import Mesher as _JxMesher
+    _jx_m = _JxMesher(); _jx_m.add_shape(result_part); _jx_m.write({p["3mf"]!r}); print("[JARVIS-EXPORT] 3mf ok")
+except Exception as _jx_e:
+    print("[JARVIS-EXPORT] 3mf failed:", _jx_e)
+try:
+    from build123d import export_gltf as _jx_glb
+    _jx_glb(result_part, {p["glb"]!r}, binary=True); print("[JARVIS-EXPORT] glb ok")
+except Exception as _jx_e:
+    print("[JARVIS-EXPORT] glb failed:", _jx_e)
+'''
+
+    @classmethod
+    def _collect_exports(cls, stl_path):
+        """After a successful run, return {format: path} for every sidecar that
+        actually got written (STEP-first ordering preserved for display)."""
+        out = {}
+        for fmt in cls.EXPORT_FORMATS:
+            path = cls._export_paths(stl_path)[fmt]
+            if os.path.exists(path):
+                out[fmt] = path
+        return out
+
     # Class-level build123d cheat-sheet (shared by generate + iterate).
     system_instruction = """
 You are a precise 3D CAD engineer writing build123d (Python) code in BUILDER mode.
@@ -61,6 +117,8 @@ OUTPUT RULES
 - Add: import math  (only if you need pi/sin/etc.)
 - Assign the final solid to a variable named result_part.
 - End with: export_stl(result_part, 'output.stl')
+- (JARVIS auto-exports STEP/3MF/GLB from result_part afterwards — STEP is the
+  primary editable engineering format, so make result_part a clean B-rep solid.)
 
 BUILDER MODE PATTERN
 with BuildPart() as part:
@@ -219,6 +277,8 @@ export_stl(result_part, 'output.stl')
                     # Inject output path into the script
                     code_with_path = code.replace("output.stl", safe_output_path)
                     f.write(code_with_path)
+                    # Append deterministic STEP-first multi-format export.
+                    f.write(self._export_epilogue(output_stl))
                     
                 print(f"[CadAgent DEBUG] [EXEC] Running local script: {script_path}")
                 
@@ -289,7 +349,8 @@ Return the FULL corrected script only. Original request: {prompt}
                     return {
                         "format": "stl",
                         "data": b64_stl,
-                        "file_path": output_stl
+                        "file_path": output_stl,
+                        "exports": self._collect_exports(output_stl),
                     }
                 else:
                      print(f"[CadAgent DEBUG] [ERR] '{output_stl}' was not generated.")
@@ -425,6 +486,8 @@ Ensure you still export to 'output.stl'.
                     # Inject output path into the script
                     code_with_path = code.replace("output.stl", safe_output_path)
                     f.write(code_with_path)
+                    # Append deterministic STEP-first multi-format export.
+                    f.write(self._export_epilogue(output_stl))
                     
                 print(f"[CadAgent DEBUG] [EXEC] Running local script: {script_path}")
                 
@@ -476,7 +539,8 @@ Ensure you still export to 'output.stl'.
                     return {
                         "format": "stl",
                         "data": b64_stl,
-                        "file_path": output_stl
+                        "file_path": output_stl,
+                        "exports": self._collect_exports(output_stl),
                     }
                 else:
                      print(f"[CadAgent DEBUG] [ERR] '{output_stl}' was not generated.")
