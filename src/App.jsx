@@ -19,6 +19,7 @@ import JarvisBoot from './components/JarvisBoot';
 import JarvisHud from './components/JarvisHud';
 import JarvisTelemetry from './components/JarvisTelemetry';
 import DiagnosisPanel from './components/DiagnosisPanel';
+import MemoryPanel from './components/MemoryPanel';
 
 
 
@@ -54,6 +55,8 @@ function App() {
     const [isMuted, setIsMuted] = useState(true); // Mic state DEFAULT MUTED
     const [isTalking, setIsTalking] = useState(false); // Push-to-talk active (holding)
     const [diagnosis, setDiagnosis] = useState(null); // Phase 3 broken-part diagnosis
+    const [memory, setMemory] = useState(null); // Phase 2 long-term memory
+    const [showMemory, setShowMemory] = useState(false);
     const [isVideoOn, setIsVideoOn] = useState(false); // Video state
     const [messages, setMessages] = useState([]);
     const [inputValue, setInputValue] = useState('');
@@ -487,6 +490,11 @@ function App() {
             setDiagnosis({ status: 'done', ...data });
         });
 
+        // Phase 2: long-term memory
+        socket.on('memory_data', (data) => {
+            setMemory(data);
+        });
+
         // Handle Print Window Request (from CadWindow)
         socket.on('request_print_window', () => {
             setShowPrinterWindow(true);
@@ -647,6 +655,7 @@ function App() {
             socket.off('tool_confirmation_request');
             socket.off('diagnosis_status');
             socket.off('diagnosis_result');
+            socket.off('memory_data');
             socket.off('kasa_devices');
             socket.off('printer_list');
             socket.off('slicing_progress');
@@ -1151,6 +1160,17 @@ function App() {
         setDiagnosis({ status: 'analyzing' });
         addMessage('You', '[Presenting a component to JARVIS for diagnosis]');
         socket.emit('diagnose_part', { image: dataUrl });
+    };
+
+    // --- Phase 2: long-term memory panel ---
+    const toggleMemory = () => {
+        if (!showMemory) socket.emit('get_memory');
+        setShowMemory((s) => !s);
+    };
+    const forgetMemory = () => {
+        if (window.confirm('Forget everything JARVIS has remembered?')) {
+            socket.emit('forget_memory');
+        }
     };
 
     // Spacebar = push-to-talk (ignored while typing in an input/textarea)
@@ -1738,6 +1758,8 @@ function App() {
                         onToggleVideo={toggleVideo}
                         onToggleSettings={() => setShowSettings(!showSettings)}
                         onDiagnose={diagnosePart}
+                        onToggleMemory={toggleMemory}
+                        showMemory={showMemory}
                         onToggleHand={() => setIsHandTrackingEnabled(!isHandTrackingEnabled)}
                         onToggleKasa={toggleKasaWindow}
                         showKasaWindow={showKasaWindow}
@@ -1784,6 +1806,11 @@ function App() {
 
                 {/* Broken-part Diagnosis Panel (Phase 3) */}
                 <DiagnosisPanel data={diagnosis} onClose={() => setDiagnosis(null)} />
+
+                {/* Long-term Memory Panel (Phase 2) */}
+                {showMemory && (
+                    <MemoryPanel data={memory} onClose={() => setShowMemory(false)} onForget={forgetMemory} />
+                )}
 
                 {/* Tool Confirmation Modal */}
                 <ConfirmationPopup

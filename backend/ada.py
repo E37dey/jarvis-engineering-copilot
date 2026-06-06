@@ -181,7 +181,19 @@ iterate_cad_tool = {
     "behavior": "NON_BLOCKING"
 }
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool] + tools_list[0]['function_declarations'][1:]}]
+remember_tool = {
+    "name": "remember",
+    "description": "Save an important fact, preference, or spec to long-term memory so you recall it in future sessions. Use whenever the user states a preference ('I print in PETG', 'my printer bed is 220x220mm', 'I prefer metric'), gives a spec worth keeping, or explicitly asks you to remember something.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "fact": {"type": "STRING", "description": "The fact or preference to remember, phrased concisely (e.g. 'User prints in PETG')."}
+        },
+        "required": ["fact"]
+    }
+}
+
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -300,7 +312,11 @@ class AudioLoop:
         # If ada.py is in backend/, project root is one up
         project_root = os.path.dirname(current_dir)
         self.project_manager = ProjectManager(project_root)
-        
+
+        # Long-term cross-session memory (preferences, facts, designed parts)
+        from memory_store import MemoryStore
+        self.memory = MemoryStore(project_root)
+
         # Sync Initial Project State
         if self.on_project_update:
             # We need to defer this slightly or just call it. 
@@ -657,6 +673,10 @@ class AudioLoop:
                  # Fallback (legacy support)
                  self.project_manager.save_cad_artifact("output.stl", prompt)
 
+            # Log the part to long-term memory (cross-session)
+            if getattr(self, "memory", None):
+                self.memory.log_part(prompt)
+
             # Notify the model that the task is done - this triggers speech about completion
             completion_msg = "System Notification: CAD generation is complete! The 3D model is now displayed for the user. Let them know it's ready."
             try:
@@ -870,7 +890,7 @@ class AudioLoop:
                         print("The tool was called")
                         function_responses = []
                         for fc in response.tool_call.function_calls:
-                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad"]:
+                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember"]:
                                 prompt = fc.args.get("prompt", "") # Prompt is not present for all tools
                                 
                                 # Check Permissions (Default to True if not set)
@@ -1261,6 +1281,17 @@ class AudioLoop:
                                         id=fc.id, name=fc.name, response={"result": result_str}
                                     )
                                     function_responses.append(function_response)
+
+                                elif fc.name == "remember":
+                                    fact = fc.args.get("fact", "")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'remember' fact='{fact}'")
+                                    saved = self.memory.add_fact(fact)
+                                    result_str = (f"Noted and saved to long-term memory, Sir: '{fact}'."
+                                                  if saved else "I already had that noted, Sir.")
+                                    function_response = types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}
+                                    )
+                                    function_responses.append(function_response)
                         if function_responses:
                             await self.session.send_tool_response(function_responses=function_responses)
                 
@@ -1361,6 +1392,18 @@ class AudioLoop:
 
                     # Handle Startup vs Reconnect Logic
                     if not is_reconnect:
+                        # Inject long-term memory as context so JARVIS recalls prior
+                        # sessions (preferences, facts, parts). end_of_turn=False ->
+                        # context only, no unprompted speech.
+                        mem = self.memory.summary() if getattr(self, "memory", None) else ""
+                        if mem:
+                            print(f"[ADA DEBUG] [MEMORY] Injecting long-term memory ({len(mem)} chars).")
+                            await self.session.send(
+                                input=("System Notification: Your long-term memory from previous sessions "
+                                       "(use it naturally when relevant; do not recite it verbatim):\n\n" + mem),
+                                end_of_turn=False,
+                            )
+
                         if start_message:
                             print(f"[ADA DEBUG] [INFO] Sending start message: {start_message}")
                             await self.session.send(input=start_message, end_of_turn=True)

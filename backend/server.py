@@ -420,6 +420,39 @@ async def ptt_stop(sid):
         print("[PTT] Mic CLOSED")
 
 @sio.event
+async def get_memory(sid):
+    """Return JARVIS's long-term memory (preferences/facts/parts) for the UI panel."""
+    global audio_loop
+    data = {"preferences": {}, "facts": [], "parts": []}
+    try:
+        if audio_loop and getattr(audio_loop, "memory", None):
+            data = audio_loop.memory.data
+        else:
+            mem_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "jarvis_memory.json")
+            if os.path.exists(mem_path):
+                with open(mem_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+    except Exception as e:
+        print(f"[get_memory] error: {e}", flush=True)
+    await sio.emit('memory_data', data)
+
+@sio.event
+async def forget_memory(sid):
+    """Clear JARVIS's long-term memory (user-initiated wipe)."""
+    global audio_loop
+    try:
+        if audio_loop and getattr(audio_loop, "memory", None):
+            audio_loop.memory.data = {"preferences": {}, "facts": [], "parts": []}
+            audio_loop.memory._save()
+        else:
+            mem_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "jarvis_memory.json")
+            with open(mem_path, "w", encoding="utf-8") as f:
+                json.dump({"preferences": {}, "facts": [], "parts": []}, f)
+    except Exception as e:
+        print(f"[forget_memory] error: {e}", flush=True)
+    await sio.emit('memory_data', {"preferences": {}, "facts": [], "parts": []})
+
+@sio.event
 async def diagnose_part(sid, data):
     """Phase 3: diagnose a photographed part. data = {image: <dataURL/base64 jpeg>, note?}.
     Runs Gemini Vision diagnosis, speaks the verdict, and — if a print is warranted —

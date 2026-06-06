@@ -1,5 +1,5 @@
 import React from 'react';
-import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Lightbulb, Printer, Globe, Box, ScanSearch } from 'lucide-react';
+import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Lightbulb, Printer, Globe, Box, ScanSearch, BrainCircuit } from 'lucide-react';
 
 const ToolsModule = ({
     isConnected,
@@ -17,6 +17,8 @@ const ToolsModule = ({
 
     onToggleHand,
     onDiagnose,
+    onToggleMemory,
+    showMemory,
     onToggleKasa,
     showKasaWindow,
     onTogglePrinter,
@@ -119,6 +121,18 @@ const ToolsModule = ({
                         } `}
                 >
                     <ScanSearch size={24} />
+                </button>
+
+                {/* Long-term Memory (Phase 2) */}
+                <button
+                    onClick={onToggleMemory}
+                    title="JARVIS memory"
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${showMemory
+                        ? 'border-cyan-300 bg-cyan-400/20 text-cyan-200 shadow-[0_0_15px_rgba(34,211,238,0.4)]'
+                        : 'border-cyan-800 text-cyan-600 hover:border-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/10'
+                        } `}
+                >
+                    <BrainCircuit size={24} />
                 </button>
 
                 {/* Kasa Light Control */}
