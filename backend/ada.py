@@ -10,6 +10,7 @@ import pyaudio
 import PIL.Image
 import mss
 import argparse
+from voice_agent import JarvisVoice
 import math
 import struct
 import time
@@ -233,10 +234,17 @@ class AudioLoop:
         self.paused = False
 
         self.chat_buffer = {"sender": None, "text": ""} # For aggregating chunks
-        
+
         # Track last transcription text to calculate deltas (Gemini sends cumulative text)
         self._last_input_transcription = ""
         self._last_output_transcription = ""
+
+        # JARVIS voice (ElevenLabs). When enabled, Gemini's native audio is
+        # discarded and we speak the output transcription through ElevenLabs.
+        self.voice = JarvisVoice()
+        self.use_elevenlabs = self.voice.enabled
+        self._tts_turn_text = ""      # accumulates JARVIS's spoken text for the current turn
+        self._speech_gen = 0          # bumped on interruption to cancel in-flight speech
 
         self.audio_in_queue = None
         self.out_queue = None
@@ -322,6 +330,7 @@ class AudioLoop:
     def clear_audio_queue(self):
         """Clears the queue of pending audio chunks to stop playback immediately."""
         try:
+            self._speech_gen += 1  # cancel any in-flight ElevenLabs speech
             count = 0
             while not self.audio_in_queue.empty():
                 self.audio_in_queue.get_nowait()
@@ -330,6 +339,21 @@ class AudioLoop:
                 print(f"[ADA DEBUG] [AUDIO] Cleared {count} chunks from playback queue due to interruption.")
         except Exception as e:
             print(f"[ADA DEBUG] [ERR] Failed to clear audio queue: {e}")
+
+    async def _speak(self, text):
+        """Synthesize `text` via ElevenLabs and stream PCM into the playback queue.
+        Interruptible: if _speech_gen changes (user spoke / queue cleared), stop."""
+        gen = self._speech_gen
+        try:
+            print(f"[VOICE] Speaking: {text[:80]!r}")
+            async for chunk in self.voice.synthesize(text):
+                if gen != self._speech_gen:
+                    print("[VOICE] Speech interrupted.")
+                    return
+                if self.audio_in_queue is not None:
+                    self.audio_in_queue.put_nowait(chunk)
+        except Exception as e:
+            print(f"[VOICE] _speak error: {type(e).__name__}: {e}")
 
     async def send_frame(self, frame_data):
         # Update the latest frame payload
@@ -645,7 +669,10 @@ class AudioLoop:
                 async for response in turn:
                     # 1. Handle Audio Data
                     if data := response.data:
-                        self.audio_in_queue.put_nowait(data)
+                        # When the JARVIS (ElevenLabs) voice is active, discard Gemini's
+                        # native audio — we speak the output transcription instead.
+                        if not self.use_elevenlabs:
+                            self.audio_in_queue.put_nowait(data)
                         # NOTE: 'continue' removed here to allow processing transcription/tools in same packet
 
                     # 2. Handle Transcription (User & Model)
@@ -697,7 +724,11 @@ class AudioLoop:
                                         # Send to frontend (Streaming)
                                         if self.on_transcription:
                                              self.on_transcription({"sender": "ADA", "text": delta})
-                                        
+
+                                        # Accumulate for ElevenLabs TTS at turn end
+                                        if self.use_elevenlabs:
+                                            self._tts_turn_text += delta
+
                                         # Buffer for Logging
                                         if self.chat_buffer["sender"] != "ADA":
                                             # Flush previous
@@ -1115,8 +1146,17 @@ class AudioLoop:
                 # Turn/Response Loop Finished
                 self.flush_chat()
 
-                while not self.audio_in_queue.empty():
-                    self.audio_in_queue.get_nowait()
+                if self.use_elevenlabs:
+                    # Speak the turn's text through ElevenLabs (background task so the
+                    # receive loop stays responsive to the next user turn).
+                    text = self._tts_turn_text.strip()
+                    self._tts_turn_text = ""
+                    if text:
+                        asyncio.create_task(self._speak(text))
+                else:
+                    # Native-audio path: drop any leftover chunks at turn end.
+                    while not self.audio_in_queue.empty():
+                        self.audio_in_queue.get_nowait()
         except Exception as e:
             print(f"Error in receive_audio: {e}")
             traceback.print_exc()
