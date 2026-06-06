@@ -69,10 +69,26 @@ class CadAgent:
         optional format (e.g. 3MF) can never abort a successful STEP/STL build.
         Paths are emitted with !r so Windows backslashes are escaped correctly."""
         p = cls._export_paths(stl_path)
+        cq_step = os.path.splitext(stl_path)[0] + ".cqtmp.step"
         return f'''
 
 # === JARVIS multi-format export (STEP-first; text-to-cad inspired) ===
 # `result_part` is defined by the generated model code above.
+# Library-agnostic: if it's a CadQuery object, round-trip it through STEP into
+# build123d so the exporters below work for EITHER kernel.
+try:
+    _jx_mod = type(result_part).__module__
+except Exception:
+    _jx_mod = ''
+if 'cadquery' in _jx_mod:
+    try:
+        import cadquery as _jx_cq
+        from build123d import import_step as _jx_import
+        _jx_cq.exporters.export(result_part, {cq_step!r})
+        result_part = _jx_import({cq_step!r})
+        print('[JARVIS-EXPORT] normalized CadQuery -> build123d')
+    except Exception as _jx_e:
+        print('[JARVIS-EXPORT] CadQuery normalize failed:', _jx_e)
 try:
     from build123d import export_step as _jx_step
     _jx_step(result_part, {p["step"]!r}); print("[JARVIS-EXPORT] step ok")
@@ -113,12 +129,24 @@ Return the script inside a single ```python ... ``` code block (no other prose).
 Dimensions in millimeters.
 
 OUTPUT RULES
-- Start with: from build123d import *
+- DEFAULT to build123d: start with  from build123d import *
 - Add: import math  (only if you need pi/sin/etc.)
 - Assign the final solid to a variable named result_part.
-- End with: export_stl(result_part, 'output.stl')
+- If using build123d, end with: export_stl(result_part, 'output.stl')
 - (JARVIS auto-exports STEP/3MF/GLB from result_part afterwards — STEP is the
   primary editable engineering format, so make result_part a clean B-rep solid.)
+
+ALTERNATIVE KERNEL — CadQuery (you MAY use it instead of build123d when its
+fluent API is easier for the shape; you know CadQuery very well):
+- Start with: import cadquery as cq
+- Build with the fluent API, e.g.:
+    result_part = (cq.Workplane("XY").box(40, 30, 12)
+                   .faces(">Z").workplane().hole(6)
+                   .edges("|Z").fillet(2))
+- Assign the final cq object (Workplane/Shape) to result_part.
+- Do NOT call export_stl or any build123d function when using CadQuery — JARVIS
+  detects the CadQuery object and exports it automatically. Use ONE kernel per
+  script, never mix build123d and CadQuery in the same script.
 
 BUILDER MODE PATTERN
 with BuildPart() as part:

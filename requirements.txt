@@ -22,6 +22,8 @@ python-dotenv
 mediapipe
 # CAD Generation
 build123d
+# Alternative CAD kernel the agent can also generate (shares cadquery-ocp with build123d)
+cadquery
 # Generative / additive design — TPMS lattices (marching cubes); numpy/scipy pulled in transitively
 scikit-image
 
