@@ -15,6 +15,8 @@ import AuthLock from './components/AuthLock';
 import KasaWindow from './components/KasaWindow';
 import PrinterWindow from './components/PrinterWindow';
 import SettingsWindow from './components/SettingsWindow';
+import JarvisBoot from './components/JarvisBoot';
+import JarvisHud from './components/JarvisHud';
 
 
 
@@ -22,6 +24,8 @@ const socket = io('http://localhost:8237');
 const { ipcRenderer } = window.require('electron');
 
 function App() {
+    // JARVIS boot overlay — shows the startup sequence once per launch
+    const [booting, setBooting] = useState(true);
     const [status, setStatus] = useState('Disconnected');
     const [socketConnected, setSocketConnected] = useState(socket.connected); // Track socket connection reactively
     // Auth State
@@ -1343,13 +1347,13 @@ function App() {
 
 
     return (
-        <div className="h-screen w-screen bg-black text-cyan-100 font-mono overflow-hidden flex flex-col relative selection:bg-cyan-900 selection:text-white">
+        <div className="h-screen w-screen bg-black text-cyan-100 font-ui overflow-hidden flex flex-col relative selection:bg-cyan-900 selection:text-white">
 
-            {/* --- PREMIUM UI LAYER --- */}
+            {/* JARVIS cinematic boot sequence (covers the screen, then dissolves) */}
+            {booting && <JarvisBoot onComplete={() => setBooting(false)} />}
 
-            {/* --- PREMIUM UI LAYER --- */}
-
-            {/* --- PREMIUM UI LAYER --- */}
+            {/* Ambient holographic HUD frame (grid, scanlines, corner brackets) */}
+            <JarvisHud />
 
             {/* Logic: Show AuthLock if we are NOT authenticated AND (Lock Screen is visible OR Auth is Enabled) 
                 Actually, simpler: isLockScreenVisible is the source of truth for visibility.
@@ -1395,12 +1399,17 @@ function App() {
 
             {/* Top Bar (Draggable) */}
             <div className="z-50 flex items-center justify-between p-2 border-b border-cyan-500/20 bg-black/40 backdrop-blur-md select-none sticky top-0" style={{ WebkitAppRegion: 'drag' }}>
-                <div className="flex items-center gap-4 pl-2">
-                    <h1 className="text-xl font-bold tracking-[0.2em] text-cyan-400 drop-shadow-[0_0_10px_rgba(34,211,238,0.5)]">
-                        A.D.A
+                <div className="flex items-center gap-3 pl-2">
+                    {/* Mini arc reactor */}
+                    <div className="relative w-5 h-5 flex items-center justify-center">
+                        <div className="reactor-ring spin-cw" style={{ inset: 0, borderColor: 'rgba(34,211,238,0.5)' }} />
+                        <div className="reactor-core w-2 h-2 rounded-full bg-cyan-300" />
+                    </div>
+                    <h1 className="font-display text-lg font-black tracking-[0.3em] text-cyan-300 j-text-glow j-flicker pl-[0.3em]">
+                        J.A.R.V.I.S
                     </h1>
-                    <div className="text-[10px] text-cyan-700 border border-cyan-900 px-1 rounded">
-                        V2.0.0
+                    <div className="font-data text-[10px] j-gold-glow border border-yellow-700/40 px-1.5 rounded">
+                        MK II
                     </div>
                     {/* FPS Counter */}
                     {isVideoOn && (
