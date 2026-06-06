@@ -1,5 +1,5 @@
 import React from 'react';
-import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Lightbulb, Printer, Globe, Box, ScanSearch, BrainCircuit } from 'lucide-react';
+import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Lightbulb, Printer, Globe, Box, ScanSearch, BrainCircuit, FileText } from 'lucide-react';
 
 const ToolsModule = ({
     isConnected,
@@ -17,6 +17,7 @@ const ToolsModule = ({
 
     onToggleHand,
     onDiagnose,
+    onAnalyzeDoc,
     onToggleMemory,
     showMemory,
     onToggleKasa,
@@ -121,6 +122,19 @@ const ToolsModule = ({
                         } `}
                 >
                     <ScanSearch size={24} />
+                </button>
+
+                {/* Document / datasheet ingestion (Phase 6c) */}
+                <button
+                    onClick={onAnalyzeDoc}
+                    disabled={!isConnected}
+                    title="Upload a document / datasheet for JARVIS to analyze"
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${!isConnected
+                        ? 'border-gray-800 text-gray-800 cursor-not-allowed'
+                        : 'border-cyan-800 text-cyan-600 hover:border-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/10'
+                        } `}
+                >
+                    <FileText size={24} />
                 </button>
 
                 {/* Long-term Memory (Phase 2) */}

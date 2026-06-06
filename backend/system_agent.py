@@ -100,6 +100,37 @@ class SystemAgent:
         img.save(buf, format="JPEG", quality=80)
         return buf.getvalue()
 
+    async def analyze_document(self, data_bytes: bytes, mime: str = "", question: str = "") -> str:
+        """Analyse an uploaded document (PDF/image/text) with Claude. Returns a
+        concise engineering-relevant summary JARVIS can speak and reason over."""
+        mime = (mime or "").lower()
+        b64 = base64.standard_b64encode(data_bytes).decode("utf-8")
+        q = question.strip() or ("Summarise this document for an engineer. If it is a datasheet, "
+                                 "extract key specs (dimensions, mounting hole pattern, shaft, voltage, "
+                                 "tolerances) that would matter for designing a part around it.")
+        if "pdf" in mime:
+            content = [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": b64}},
+                       {"type": "text", "text": q}]
+        elif mime.startswith("image"):
+            mt = mime if mime in ("image/jpeg", "image/png", "image/gif", "image/webp") else "image/png"
+            content = [{"type": "image", "source": {"type": "base64", "media_type": mt, "data": b64}},
+                       {"type": "text", "text": q}]
+        else:
+            try:
+                text = data_bytes.decode("utf-8", errors="ignore")[:50000]
+            except Exception:
+                return "Unsupported document type, Sir."
+            content = [{"type": "text", "text": q + "\n\n--- DOCUMENT ---\n" + text}]
+        try:
+            resp = await self.client.messages.create(
+                model=self.vision_model, max_tokens=1500,
+                system="You are JARVIS, an engineering assistant. Be concise and extract what matters for CAD/printing. Address the user as 'Sir'.",
+                messages=[{"role": "user", "content": content}],
+            )
+            return "".join(b.text for b in resp.content if b.type == "text").strip()
+        except Exception as e:
+            return f"Document analysis failed: {e}"
+
     async def analyze_screen(self, question: str = "") -> str:
         try:
             img_bytes = await asyncio.to_thread(self.capture_screen)

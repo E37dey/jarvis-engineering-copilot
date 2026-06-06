@@ -425,6 +425,36 @@ async def ptt_stop(sid):
         print("[PTT] Mic CLOSED")
 
 @sio.event
+async def analyze_document(sid, data):
+    """Ingest an uploaded document (PDF/image/text). data = {data: <base64>, mime, name, question?}.
+    Claude analyses it; JARVIS speaks a confirmation and keeps the analysis in context."""
+    global audio_loop, broken_part_agent
+    import base64
+    try:
+        raw = (data or {}).get("data", "")
+        if "," in raw:
+            raw = raw.split(",", 1)[1]
+        doc_bytes = base64.b64decode(raw)
+        mime = (data or {}).get("mime", "")
+        name = (data or {}).get("name", "")
+        question = (data or {}).get("question", "")
+        await sio.emit('document_status', {'status': 'analyzing', 'name': name})
+
+        # Reuse the audio loop's system agent, or make one on demand.
+        from system_agent import SystemAgent
+        agent = audio_loop.system_agent if (audio_loop and getattr(audio_loop, "system_agent", None)) else SystemAgent()
+        summary = await agent.analyze_document(doc_bytes, mime, question)
+
+        await sio.emit('document_analysis', {'name': name, 'summary': summary})
+        if audio_loop:
+            await audio_loop.ingest_document(summary, name)
+    except Exception as e:
+        import traceback
+        print(f"[analyze_document] error: {e}", flush=True)
+        traceback.print_exc()
+        await sio.emit('document_status', {'status': 'error'})
+
+@sio.event
 async def get_memory(sid):
     """Return JARVIS's long-term memory (preferences/facts/parts) for the UI panel."""
     global audio_loop

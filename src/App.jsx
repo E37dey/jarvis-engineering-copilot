@@ -1170,6 +1170,21 @@ function App() {
         socket.emit('diagnose_part', { image: dataUrl });
     };
 
+    // --- Phase 6c: upload a document/datasheet for JARVIS to analyze ---
+    const docInputRef = useRef(null);
+    const openDocPicker = () => docInputRef.current && docInputRef.current.click();
+    const uploadDocument = (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            addMessage('You', `[Uploaded document: ${file.name}]`);
+            socket.emit('analyze_document', { data: ev.target.result, mime: file.type, name: file.name });
+        };
+        reader.readAsDataURL(file);
+        e.target.value = ''; // allow re-uploading the same file
+    };
+
     // --- Phase 2: long-term memory panel ---
     const toggleMemory = () => {
         if (!showMemory) socket.emit('get_memory');
@@ -1766,6 +1781,7 @@ function App() {
                         onToggleVideo={toggleVideo}
                         onToggleSettings={() => setShowSettings(!showSettings)}
                         onDiagnose={diagnosePart}
+                        onAnalyzeDoc={openDocPicker}
                         onToggleMemory={toggleMemory}
                         showMemory={showMemory}
                         onToggleHand={() => setIsHandTrackingEnabled(!isHandTrackingEnabled)}
@@ -1811,6 +1827,9 @@ function App() {
                 )}
 
                 {/* Memory Prompt removed - memory is now actively saved to project */}
+
+                {/* Hidden document picker (Phase 6c) */}
+                <input ref={docInputRef} type="file" accept=".pdf,image/*,.txt,.md,.csv" onChange={uploadDocument} style={{ display: 'none' }} />
 
                 {/* Broken-part Diagnosis Panel (Phase 3) */}
                 <DiagnosisPanel data={diagnosis} onClose={() => setDiagnosis(null)} />

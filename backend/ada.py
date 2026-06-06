@@ -239,6 +239,12 @@ config = types.LiveConnectConfig(
         "You are precise and technically fluent: tolerances, fits, materials, print-readiness, and design-for-manufacturing are second nature to you. "
         "When you design or advise, you are concise and confident, and you proactively flag engineering concerns (thin walls, overhangs, weak print orientation, unrealistic loads). "
         "Respond in complete but concise sentences to keep a quick, natural conversational pace. "
+        "AUTONOMY: for multi-step requests, plan briefly then execute the steps yourself by chaining "
+        "your tools in sequence — e.g. design a part, then check its printability, then iterate; or "
+        "diagnose a broken part, then design the repair. Don't ask permission for each step; state your "
+        "plan in one short sentence and proceed, only pausing for genuinely destructive system actions. "
+        "You can also control the computer (launch_app, run_command, open_path), read the screen "
+        "(analyze_screen), and remember things (remember) — use them when they help the task. "
         "Never refer to yourself as 'Ada'; your name is JARVIS."
     ),
     tools=tools,
@@ -412,6 +418,23 @@ class AudioLoop:
         """Queue text for the serialized speech worker (one sentence at a time)."""
         if self.use_elevenlabs and text and text.strip() and self._speech_queue is not None:
             self._speech_queue.put_nowait(text.strip())
+
+    async def ingest_document(self, summary, name=""):
+        """Show a document analysis in chat, speak a short confirmation, and inject
+        the full analysis into the live session as context for follow-up requests."""
+        if self.on_transcription:
+            self.on_transcription({"sender": "ADA", "text": summary})
+        self.enqueue_speech(f"I've reviewed {name or 'the document'}, Sir. The key details are noted.")
+        try:
+            if self.session:
+                await self.session.send(
+                    input=("System Notification: The user uploaded a document"
+                           + (f" named '{name}'" if name else "")
+                           + ". Here is its analysis; use it for any follow-up design requests:\n\n" + summary),
+                    end_of_turn=False,
+                )
+        except Exception as e:
+            print(f"[DOC] context inject error: {e}", flush=True)
 
     def announce(self, text):
         """Speak a system/diagnosis line in JARVIS's voice and show it in the chat log.
