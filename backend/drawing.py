@@ -66,6 +66,39 @@ def _circles(edges):
     return sorted(set(res), key=lambda c: -c[2])
 
 
+def _wire_poly(wire):
+    pts = []
+    for e in wire.edges():
+        gt = str(e.geom_type)
+        n = 2 if gt.endswith("LINE") else 24
+        for i in range(n + 1):
+            try:
+                p = e @ (i / n)
+                pts.append((p.X, p.Z))   # section is in the XZ plane -> (x, z)
+            except Exception:
+                pass
+    return pts
+
+
+def _section(solid, plane):
+    """Cross-section the solid; return list of faces as {outer, inners} 2D polys."""
+    try:
+        sec = solid & plane
+    except Exception as e:
+        print(f"[drawing] section failed: {e}", flush=True)
+        return []
+    faces = []
+    for f in sec.faces():
+        try:
+            outer = _wire_poly(f.outer_wire())
+            inners = [_wire_poly(w) for w in f.inner_wires()]
+            if len(outer) >= 3:
+                faces.append({"outer": outer, "inners": inners})
+        except Exception:
+            pass
+    return faces
+
+
 def _bbox(polys):
     xs = [p[0] for pl in polys for p in pl]
     ys = [p[1] for pl in polys for p in pl]
@@ -76,7 +109,7 @@ def _esc(s):
     return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def make_drawing(source_path, out_base, part_name="PART", material="PETG"):
+def make_drawing(source_path, out_base, part_name="PART", material="PETG", section=False):
     try:
         solid = _load_solid(source_path)
     except Exception as e:
@@ -102,6 +135,20 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG"):
     if "front" not in views:
         return {"error": "Projection produced no geometry."}
 
+    # --- optional SECTION A-A (vertical cut through the centre, XZ plane) ---
+    if section:
+        sfaces = _section(solid, b.Plane.XZ)
+        if sfaces:
+            allp = [f["outer"] for f in sfaces] + [w for f in sfaces for w in f["inners"]]
+            minx, miny, maxx, maxy = _bbox(allp)
+            sh = lambda pl: [(x - minx, y - miny) for (x, y) in pl]
+            views["section"] = {
+                "vis": [sh(f["outer"]) for f in sfaces] + [sh(w) for f in sfaces for w in f["inners"]],
+                "hid": [], "circ": [],
+                "hatch": [{"outer": sh(f["outer"]), "inners": [sh(w) for w in f["inners"]]} for f in sfaces],
+                "w": maxx - minx, "h": maxy - miny,
+            }
+
     # --- layout: bottom strip reserved for title block + notes ---
     M = 16.0
     STRIP = 60.0
@@ -116,6 +163,9 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG"):
     if "iso" in views:
         rx = views.get("right", {}).get("w", 0)
         pos["iso"] = (M + 16 + F["w"] + gap + rx + 26, by0 + F["h"] + gap)
+    if "section" in views:
+        rx = views.get("right", {}).get("w", 0)
+        pos["section"] = (M + 16 + F["w"] + gap + rx + 26, by0)
 
     placed = []
     for name, vd in views.items():
@@ -140,14 +190,27 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG"):
         d = " ".join(f"{x:.2f},{Y(y):.2f}" for (x, y) in pl)
         el.append(f'<polyline points="{d}" class="{cls}"/>')
 
+    def pathify(pl, ox, oy):
+        if not pl:
+            return ""
+        d = f"M {pl[0][0]+ox:.2f},{Y(pl[0][1]+oy):.2f} "
+        d += " ".join(f"L {x+ox:.2f},{Y(y+oy):.2f}" for (x, y) in pl[1:])
+        return d + " Z"
+
     # geometry
     for name, vd in views.items():
         ox, oy = pos[name]
+        for fdef in vd.get("hatch", []):          # hatched section interior
+            d = pathify(fdef["outer"], ox, oy)
+            for w in fdef["inners"]:
+                d += " " + pathify(w, ox, oy)
+            el.append(f'<path d="{d}" fill="url(#hatch)" fill-rule="evenodd" stroke="none"/>')
         for pl in vd["hid"]:
             poly([(x + ox, y + oy) for (x, y) in pl], "hid")
         for pl in vd["vis"]:
             poly([(x + ox, y + oy) for (x, y) in pl], "vis")
-        text(ox + vd["w"] / 2, oy + vd["h"] + 6, name.upper(), "lbl")
+        label = "SECTION A-A" if name == "section" else name.upper()
+        text(ox + vd["w"] / 2, oy + vd["h"] + 6, label, "lbl")
 
     # --- dimension primitives ---
     AR = 1.7
@@ -268,6 +331,9 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG"):
 
     # --- border + assemble ---
     border = f'<rect x="6" y="6" width="{PAPER_W-12:.2f}" height="{PAPER_H-12:.2f}" fill="none" stroke="#0a3a47" stroke-width="1.2"/>'
+    defs = ('<defs><pattern id="hatch" width="1.8" height="1.8" patternTransform="rotate(45)" '
+            'patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="1.8" '
+            'stroke="#1f7a8c" stroke-width="0.25"/></pattern></defs>')
     style = """<style>
       .vis{fill:none;stroke:#0b2530;stroke-width:0.6;}
       .hid{fill:none;stroke:#9bb;stroke-width:0.35;stroke-dasharray:2 1.5;}
@@ -282,7 +348,7 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG"):
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{PAPER_W*K:.0f}" height="{PAPER_H*K:.0f}" '
            f'viewBox="0 0 {PAPER_W:.2f} {PAPER_H:.2f}">'
            f'<rect width="{PAPER_W:.2f}" height="{PAPER_H:.2f}" fill="#f7fbfc"/>'
-           + style + border + "".join(el) + "</svg>")
+           + defs + style + border + "".join(el) + "</svg>")
 
     os.makedirs(os.path.dirname(out_base) or ".", exist_ok=True)
     svg_path = out_base + ".svg"

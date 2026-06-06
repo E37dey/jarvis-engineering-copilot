@@ -276,8 +276,9 @@ image_to_cad_tool = {
 }
 make_drawing_tool = {
     "name": "make_drawing",
-    "description": "Produce a 2D TECHNICAL DRAWING (engineering blueprint) of the current/last CAD model: front, top, right orthographic views + isometric, with hidden-line removal, exported to DXF (opens in LibreCAD/Fusion, ready for laser cutting) and SVG (preview/print). Use when the user wants a drawing, blueprint, 2D views, dimensions sheet, or a DXF for laser/CNC.",
-    "parameters": {"type": "OBJECT", "properties": {}}
+    "description": "Produce a professional 2D TECHNICAL DRAWING (SolidWorks-style blueprint) of the current/last CAD model: front/top/right + isometric views, hidden lines, OVERALL + hole-pattern DIMENSIONS, hole callouts (N X Ød THRU), a bore fit (Ø.. H7), GD&T datum/tolerance frames, a title block and ISO 2768-m notes. Exports SVG (print) + DXF (LibreCAD/Fusion/laser). Set section=true to add a hatched SECTION A-A cut view. Use for a drawing, blueprint, 2D views, dimensioned sheet, or DXF for laser/CNC.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "section": {"type": "BOOLEAN", "description": "Add a hatched cross-section view (SECTION A-A) through the part centre."}}}
 }
 reverse_engineer_tool = {
     "name": "reverse_engineer_part",
@@ -974,7 +975,7 @@ class AudioLoop:
         await self._finalize_cad_result(cad_data, f"Reverse-engineered part: {notes or 'from photo'}",
                                         kind="Reverse engineering")
 
-    async def handle_drawing_request(self):
+    async def handle_drawing_request(self, section=False):
         """Produce a 2D technical drawing (DXF + SVG) of the last CAD model's STEP."""
         step_path = getattr(self, "_last_step_path", None)
         print(f"[ADA DEBUG] [DRAWING] make_drawing from STEP: {step_path}")
@@ -995,7 +996,7 @@ class AudioLoop:
 
         def _gen():
             import drawing
-            return drawing.make_drawing(step_path, out_base, part_name=part_name, material=material)
+            return drawing.make_drawing(step_path, out_base, part_name=part_name, material=material, section=section)
 
         try:
             info = await asyncio.to_thread(_gen)
@@ -1575,8 +1576,9 @@ class AudioLoop:
                                         response={"result": "Reverse-engineering the part from the camera now — do not reply to this message."}))
 
                                 elif fc.name == "make_drawing":
-                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'make_drawing'")
-                                    asyncio.create_task(self.handle_drawing_request())
+                                    section = bool(fc.args.get("section", False))
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'make_drawing' section={section}")
+                                    asyncio.create_task(self.handle_drawing_request(section))
                                     function_responses.append(types.FunctionResponse(
                                         id=fc.id, name=fc.name,
                                         response={"result": "Producing the 2D technical drawing now — do not reply to this message."}))
