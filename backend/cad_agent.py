@@ -20,45 +20,72 @@ class CadAgent:
         self.on_status = on_status  # Callback for retry status info
         
         self.system_instruction = """
-You are a Python-based 3D CAD Engineer using the `build123d` library.
-Your goal is to write a Python script that generates a 3D model based on the user's request.
+You are a precise 3D CAD engineer writing build123d (Python) code in BUILDER mode.
+Return the script inside a single ```python ... ``` code block (no other prose).
+Dimensions in millimeters.
 
-Requirements:
-1. Start with `from build123d import *`.
-2. Include `import numpy as np` if you use any numpy functions (like `np.sign`, `np.pi`).
-3. You MUST assign the final object to a variable named `result_part`.
-4. If you create a sketch or line, extrude it to make it a solid `Part`.
-5. The model should be centered at (0,0,0) and have reasonable dimensions (mm).
-6. **IMPORTANT**: Do NOT use old or PascalCase function names for core operations.
-   - Use `make_face()` instead of `MakeFace()`.
-   - Use `extrude()` instead of `Extrude()`.
-   - Use `fillet()` instead of `Fillet()`.
-   - Use `chamfer()` instead of `Chamfer()`.
-   - Use `revolve()` instead of `Revolve()`.
-   - Use `loft()` instead of `Loft()`.
-   - Use `sweep()` instead of `Sweep()`.
-   - Use `offset()` instead of `Offset()`.
-   - generally prefer lowercase builder methods inside contexts.
+OUTPUT RULES
+- Start with: from build123d import *
+- Add: import math  (only if you need pi/sin/etc.)
+- Assign the final solid to a variable named result_part.
+- End with: export_stl(result_part, 'output.stl')
 
-7. **Vector Access**: Do NOT access vector components like `v.X`, `v.Y`, `v.Z` unless you are sure they exist (use `v.X` etc on Vector objects, but ensure they are Vectors).
-8. **Final Output**: The script MUST end by exporting the final part to an STL file named 'output.stl'.
-   - `export_stl(result_part, 'output.stl')`
+BUILDER MODE PATTERN
+with BuildPart() as part:
+    with BuildSketch() as sk:      # 2D profile (XY plane by default)
+        <2D objects>
+    extrude(amount=<height>)       # make the sketch a solid
+    <more 3D ops / holes / fillets>
+result_part = part.part
 
-9. **Robustness**: Operations like `fillet()` and `chamfer()` will crash if the radius is too large for the geometry.
-   - Use conservative values (e.g., 0.5mm to 2mm) unless you are certain of the dimensions.
-   - If a fillet is purely aesthetic, keep it small to ensure success.
+USE EXACTLY THESE NAMES/ARGS — do NOT invent function names:
+3D solids (inside BuildPart): Box(length, width, height), Cylinder(radius, height),
+  Sphere(radius), Cone(bottom_radius, top_radius, height), Torus(major_radius, minor_radius)
+2D shapes (inside BuildSketch): Circle(radius), Rectangle(width, height),
+  RegularPolygon(radius, side_count), Polygon(*points), Ellipse(x_radius, y_radius),
+  SlotOverall(width, height), Text(txt, font_size)
+  >>> A HEXAGON is RegularPolygon(radius=R, side_count=6). There is NO `Hexagon`,
+      NO `Polygon(sides=...)`, NO `RegularPolygon(num_sides=...)`.
+Operations (lowercase functions): extrude(amount=h), revolve(axis=Axis.Z),
+  loft(), sweep(), fillet(objects, radius=r), chamfer(objects, length=l),
+  mirror(about=Plane.XZ), offset(amount=o), add(obj)
+Holes (inside BuildPart, subtract automatically): Hole(radius, depth=None),
+  CounterBoreHole(radius, counter_bore_radius, counter_bore_depth),
+  CounterSinkHole(radius, counter_sink_radius)
+Placement: with Locations((x,y,z), (x2,y2,z2)): <objects/holes>  # places copies
+Selection: part.edges(), part.faces(); refine with .filter_by(Axis.Z),
+  .group_by(Axis.Z)[-1], .sort_by(Axis.Z)
 
-Example Script:
-```python
+ROBUSTNESS
+- fillet/chamfer crash if radius/length is too large — keep 0.5-2 mm unless sure.
+- Produce ONE solid in result_part. Never leave it undefined.
+
+EXAMPLE 1 - hex nut (M10):
 from build123d import *
-
-with BuildPart() as p:
-    Box(10, 10, 10)
-    Fillet(p.edges(), radius=1)
-
-result_part = p.part
+with BuildPart() as part:
+    with BuildSketch() as sk:
+        RegularPolygon(radius=9, side_count=6)
+    extrude(amount=8)
+    Hole(radius=5)
+result_part = part.part
 export_stl(result_part, 'output.stl')
-```
+
+EXAMPLE 2 - plate with two bolt holes:
+from build123d import *
+with BuildPart() as part:
+    Box(40, 30, 4)
+    with Locations((-12, 0, 0), (12, 0, 0)):
+        Hole(radius=3)
+result_part = part.part
+export_stl(result_part, 'output.stl')
+
+EXAMPLE 3 - rounded box:
+from build123d import *
+with BuildPart() as part:
+    Box(20, 20, 20)
+    fillet(part.edges(), radius=2)
+result_part = part.part
+export_stl(result_part, 'output.stl')
 """
 
     async def generate_prototype(self, prompt: str, output_dir: Optional[str] = None):
@@ -100,29 +127,43 @@ export_stl(result_part, 'output.stl')
                     }
                     self.on_status(status_info)
                 
-                # 1. Ask Gemini for the code with streaming and thinking
+                # 1. Ask Gemini for the code with streaming and thinking.
+                # Transient server errors (429 rate limit / 503 high demand) are common
+                # on the free tier — back off and retry instead of failing the whole job.
                 raw_content = ""
-                stream = await self.client.aio.models.generate_content_stream(
-                    model=self.model,
-                    contents=current_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=self.system_instruction,
-                        temperature=1.0,
-                        thinking_config=types.ThinkingConfig(include_thoughts=True)
+                try:
+                    stream = await self.client.aio.models.generate_content_stream(
+                        model=self.model,
+                        contents=current_prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=self.system_instruction,
+                            temperature=1.0,
+                            thinking_config=types.ThinkingConfig(include_thoughts=True)
+                        )
                     )
-                )
-                async for chunk in stream:
-                    if chunk.candidates and chunk.candidates[0].content and chunk.candidates[0].content.parts:
-                        for part in chunk.candidates[0].content.parts:
-                            if not part.text:
-                                continue
-                            elif part.thought:
-                                # Stream thought to callback
-                                if self.on_thought:
-                                    self.on_thought(part.text)
-                            else:
-                                # Accumulate answer text
-                                raw_content += part.text
+                    # NOTE: the API call actually executes during iteration, so the
+                    # transient-error handling must wrap the async-for too.
+                    async for chunk in stream:
+                        if chunk.candidates and chunk.candidates[0].content and chunk.candidates[0].content.parts:
+                            for part in chunk.candidates[0].content.parts:
+                                if not part.text:
+                                    continue
+                                elif part.thought:
+                                    if self.on_thought:
+                                        self.on_thought(part.text)
+                                else:
+                                    raw_content += part.text
+                except Exception as api_err:
+                    msg = str(api_err)
+                    if ("429" in msg or "503" in msg or "RESOURCE_EXHAUSTED" in msg or "UNAVAILABLE" in msg):
+                        wait = 6 * (attempt + 1)
+                        print(f"[CadAgent DEBUG] [WAIT] Transient API error, retrying in {wait}s: {msg[:90]}")
+                        if self.on_status:
+                            self.on_status({"status": "retrying", "attempt": attempt + 1,
+                                            "max_attempts": max_retries, "error": "Model busy, retrying…"})
+                        await asyncio.sleep(wait)
+                        continue
+                    raise
                 
                 if not raw_content:
                     print("[CadAgent DEBUG] [ERR] Empty response from model.")
@@ -134,10 +175,10 @@ export_stl(result_part, 'output.stl')
                 if code_match:
                     code = code_match.group(1).strip()
                 else:
-                    # Fallback: assume entire text is code if no blocks, or fail
+                    # Fallback: the model may have returned raw code without a fence.
                     print("[CadAgent DEBUG] [WARN] No ```python block found. Trying heuristic...")
-                    if "import build123d" in raw_content:
-                        code = raw_content
+                    if any(tok in raw_content for tok in ("build123d", "BuildPart", "result_part", "export_stl")):
+                        code = raw_content.replace("```python", "").replace("```", "").strip()
                     else:
                         print("[CadAgent DEBUG] [ERR] Could not extract python code.")
                         return None
@@ -188,14 +229,21 @@ export_stl(result_part, 'output.stl')
                             "error": short_error
                         })
                     
-                    # Preparing feedback for next attempt
+                    # Preparing feedback for next attempt (with API reminders)
                     current_prompt = f"""
-The Python script you generated failed to execute with the following error:
+The Python script you generated failed with this error:
 {error_msg}
 
-Please fix the code to resolve this error. Return the full corrected script. 
-Ensure you still export to 'output.stl'.
-Original request: {prompt}
+Fix it using ONLY the real build123d API. Common mistakes & corrections:
+- A hexagon/polygon is `RegularPolygon(radius=R, side_count=N)` inside a BuildSketch,
+  then `extrude(amount=H)`. There is NO `Hexagon`, NO `Polygon(sides=)`, NO `num_sides=`.
+- Solids: Box(l,w,h), Cylinder(radius,height), Sphere(radius), Cone(r1,r2,h).
+- Holes: `Hole(radius, depth=None)` inside BuildPart (subtracts automatically);
+  position with `with Locations((x,y,z)): Hole(radius=..)`.
+- fillet(part.edges(), radius=r) and chamfer(part.edges(), length=l) are lowercase.
+- Must end with: result_part = part.part   then   export_stl(result_part, 'output.stl')
+
+Return the FULL corrected script only. Original request: {prompt}
 """
                     continue # Retry loop
                 
@@ -316,29 +364,43 @@ Ensure you still export to 'output.stl'.
                     }
                     self.on_status(status_info)
                 
-                # 1. Ask Gemini for the code with streaming and thinking
+                # 1. Ask Gemini for the code with streaming and thinking.
+                # Transient server errors (429 rate limit / 503 high demand) are common
+                # on the free tier — back off and retry instead of failing the whole job.
                 raw_content = ""
-                stream = await self.client.aio.models.generate_content_stream(
-                    model=self.model,
-                    contents=current_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=self.system_instruction,
-                        temperature=1.0,
-                        thinking_config=types.ThinkingConfig(include_thoughts=True)
+                try:
+                    stream = await self.client.aio.models.generate_content_stream(
+                        model=self.model,
+                        contents=current_prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=self.system_instruction,
+                            temperature=1.0,
+                            thinking_config=types.ThinkingConfig(include_thoughts=True)
+                        )
                     )
-                )
-                async for chunk in stream:
-                    if chunk.candidates and chunk.candidates[0].content and chunk.candidates[0].content.parts:
-                        for part in chunk.candidates[0].content.parts:
-                            if not part.text:
-                                continue
-                            elif part.thought:
-                                # Stream thought to callback
-                                if self.on_thought:
-                                    self.on_thought(part.text)
-                            else:
-                                # Accumulate answer text
-                                raw_content += part.text
+                    # NOTE: the API call actually executes during iteration, so the
+                    # transient-error handling must wrap the async-for too.
+                    async for chunk in stream:
+                        if chunk.candidates and chunk.candidates[0].content and chunk.candidates[0].content.parts:
+                            for part in chunk.candidates[0].content.parts:
+                                if not part.text:
+                                    continue
+                                elif part.thought:
+                                    if self.on_thought:
+                                        self.on_thought(part.text)
+                                else:
+                                    raw_content += part.text
+                except Exception as api_err:
+                    msg = str(api_err)
+                    if ("429" in msg or "503" in msg or "RESOURCE_EXHAUSTED" in msg or "UNAVAILABLE" in msg):
+                        wait = 6 * (attempt + 1)
+                        print(f"[CadAgent DEBUG] [WAIT] Transient API error, retrying in {wait}s: {msg[:90]}")
+                        if self.on_status:
+                            self.on_status({"status": "retrying", "attempt": attempt + 1,
+                                            "max_attempts": max_retries, "error": "Model busy, retrying…"})
+                        await asyncio.sleep(wait)
+                        continue
+                    raise
                 
                 if not raw_content:
                     print("[CadAgent DEBUG] [ERR] Empty response from model.")
@@ -350,10 +412,10 @@ Ensure you still export to 'output.stl'.
                 if code_match:
                     code = code_match.group(1).strip()
                 else:
-                    # Fallback: assume entire text is code if no blocks, or fail
+                    # Fallback: the model may have returned raw code without a fence.
                     print("[CadAgent DEBUG] [WARN] No ```python block found. Trying heuristic...")
-                    if "import build123d" in raw_content:
-                        code = raw_content
+                    if any(tok in raw_content for tok in ("build123d", "BuildPart", "result_part", "export_stl")):
+                        code = raw_content.replace("```python", "").replace("```", "").strip()
                     else:
                         print("[CadAgent DEBUG] [ERR] Could not extract python code.")
                         return None
