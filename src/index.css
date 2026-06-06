@@ -279,3 +279,60 @@ body {
   0%, 100% { opacity: 1; transform: scale(1); }
   50%      { opacity: 0.35; transform: scale(1.5); }
 }
+
+/* ============================================================
+   UI/UX POLISH — accessibility, affordances, micro-interactions
+   ============================================================ */
+/* Keyboard focus ring (was invisible for keyboard users). Mouse clicks
+   don't trigger :focus-visible, so it never shows a ring on pointer use. */
+:focus-visible {
+  outline: 2px solid rgba(34, 211, 238, 0.85);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+button:focus-visible { box-shadow: 0 0 0 2px rgba(2,6,10,0.9), 0 0 14px rgba(34,211,238,0.6); }
+
+/* Consistent cursors */
+button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+
+/* Tactile press feedback — add .j-press to any clickable control */
+.j-press { transition: transform 0.12s cubic-bezier(0.2,0.8,0.2,1), box-shadow 0.2s ease, background-color 0.2s ease, border-color 0.2s ease; }
+.j-press:hover:not(:disabled) { transform: translateY(-1px); }
+.j-press:active:not(:disabled) { transform: scale(0.92); }
+
+/* Instant, styled tooltip via [data-tip] — replaces laggy native title.
+   Uses ::after (buttons leave ::after free; holo-panels are not tipped). */
+[data-tip] { position: relative; }
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute; bottom: calc(100% + 9px); left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  background: rgba(2, 12, 18, 0.96);
+  color: var(--j-cyan);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  padding: 3px 8px; border-radius: 6px;
+  font-family: 'Share Tech Mono', monospace; font-size: 10px; letter-spacing: 0.06em;
+  white-space: nowrap; opacity: 0; pointer-events: none; z-index: 200;
+  box-shadow: 0 0 12px rgba(34,211,238,0.3), 0 4px 10px rgba(0,0,0,0.5);
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+[data-tip]::before {
+  content: ''; position: absolute; bottom: calc(100% + 4px); left: 50%;
+  transform: translateX(-50%); width: 6px; height: 6px; rotate: 45deg;
+  background: rgba(2, 12, 18, 0.96); border-right: 1px solid rgba(34,211,238,0.35); border-bottom: 1px solid rgba(34,211,238,0.35);
+  opacity: 0; pointer-events: none; z-index: 200; transition: opacity 0.15s ease;
+}
+[data-tip]:hover::after, [data-tip]:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+[data-tip]:hover::before, [data-tip]:focus-visible::before { opacity: 1; }
+
+/* Respect users who prefer less motion: tone the cockpit's ambient loops
+   right down (accessibility + battery), keeping the layout intact. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

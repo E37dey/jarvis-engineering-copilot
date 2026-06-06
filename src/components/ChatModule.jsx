@@ -42,6 +42,9 @@ const ChatModule = ({
             <div className="absolute top-2 left-6 font-data text-[9px] tracking-[0.3em] text-cyan-500/50 pointer-events-none">COMMS LOG</div>
 
             <div
+                role="log"
+                aria-live="polite"
+                aria-label="Conversation log"
                 className="flex flex-col gap-3 overflow-y-auto mb-4 scrollbar-hide mask-image-gradient relative z-10 mt-3"
                 style={{ height: height ? `calc(${height}px - 70px)` : '15rem' }}
             >
@@ -60,14 +63,15 @@ const ChatModule = ({
                 <div ref={messagesEndRef} />
             </div>
 
-            <div className="flex items-center gap-2 relative z-10 absolute bottom-4 left-6 right-6">
-                <span className="font-data text-cyan-400 j-text-glow-soft select-none">&gt;</span>
+            <div className="flex items-center gap-2 z-10 absolute bottom-4 left-6 right-6">
+                <span className="font-data text-cyan-400 j-text-glow-soft select-none" aria-hidden="true">&gt;</span>
                 <input
                     type="text"
                     value={inputValue}
                     onChange={(e) => setInputValue(e.target.value)}
                     onKeyDown={handleSend}
                     placeholder="INITIALIZE COMMAND..."
+                    aria-label="Type a command for JARVIS"
                     className="flex-1 bg-black/50 border border-cyan-700/30 rounded-lg p-3 font-data text-cyan-50 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/40 focus:shadow-[0_0_14px_rgba(34,211,238,0.25)] transition-all placeholder-cyan-800/60 backdrop-blur-sm"
                 />
             </div>
