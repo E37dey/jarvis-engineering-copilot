@@ -193,7 +193,32 @@ remember_tool = {
     }
 }
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool] + tools_list[0]['function_declarations'][1:]}]
+launch_app_tool = {
+    "name": "launch_app",
+    "description": "Open an application, file, or URL on the user's computer (e.g. 'Fusion 360', 'OrcaSlicer', a slicer, a browser, a folder path). Use when the user asks to open/launch/start a program.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "name": {"type": "STRING", "description": "Application name, file path, or URL to open."}}, "required": ["name"]}
+}
+run_command_tool = {
+    "name": "run_command",
+    "description": "Run a shell/terminal command on the user's computer and return its output. Use for system tasks the user asks for (listing files, git, system info). The user must confirm before it runs.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "command": {"type": "STRING", "description": "The exact shell command to execute."}}, "required": ["command"]}
+}
+open_path_tool = {
+    "name": "open_path",
+    "description": "Reveal a file or folder in the OS file manager (open it).",
+    "parameters": {"type": "OBJECT", "properties": {
+        "path": {"type": "STRING", "description": "Absolute path to the file or folder."}}, "required": ["path"]}
+}
+analyze_screen_tool = {
+    "name": "analyze_screen",
+    "description": "Take a screenshot of the user's screen and analyse it. Use when the user asks 'look at my screen', 'what's on my screen', 'help me with what I'm looking at', or to read an error/CAD/editor on screen.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "question": {"type": "STRING", "description": "What to look for or answer about the screen (optional)."}}}
+}
+
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -317,6 +342,10 @@ class AudioLoop:
         # Long-term cross-session memory (preferences, facts, designed parts)
         from memory_store import MemoryStore
         self.memory = MemoryStore(project_root)
+
+        # Desktop control + screen analysis (Phase 6)
+        from system_agent import SystemAgent
+        self.system_agent = SystemAgent()
 
         # Sync Initial Project State
         if self.on_project_update:
@@ -910,11 +939,19 @@ class AudioLoop:
                         print("The tool was called")
                         function_responses = []
                         for fc in response.tool_call.function_calls:
-                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember"]:
+                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen"]:
                                 prompt = fc.args.get("prompt", "") # Prompt is not present for all tools
-                                
-                                # Check Permissions (Default to True if not set)
-                                confirmation_required = self.permissions.get(fc.name, True)
+
+                                # Safety: ALWAYS confirm destructive/system actions, regardless of
+                                # settings; auto-allow read-only ones; others use the settings dict.
+                                _DANGEROUS = {"run_command", "launch_app", "open_path", "write_file"}
+                                _READONLY = {"analyze_screen", "remember"}
+                                if fc.name in _DANGEROUS:
+                                    confirmation_required = True
+                                elif fc.name in _READONLY:
+                                    confirmation_required = False
+                                else:
+                                    confirmation_required = self.permissions.get(fc.name, True)
                                 
                                 if not confirmation_required:
                                     print(f"[ADA DEBUG] [TOOL] Permission check: '{fc.name}' -> AUTO-ALLOW")
@@ -1312,6 +1349,34 @@ class AudioLoop:
                                         id=fc.id, name=fc.name, response={"result": result_str}
                                     )
                                     function_responses.append(function_response)
+
+                                elif fc.name == "launch_app":
+                                    name = fc.args.get("name", "")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'launch_app' name='{name}'")
+                                    result_str = await self.system_agent.launch_app(name)
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
+
+                                elif fc.name == "run_command":
+                                    command = fc.args.get("command", "")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'run_command' command='{command}'")
+                                    result_str = await self.system_agent.run_command(command)
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
+
+                                elif fc.name == "open_path":
+                                    path = fc.args.get("path", "")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'open_path' path='{path}'")
+                                    result_str = await self.system_agent.open_path(path)
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
+
+                                elif fc.name == "analyze_screen":
+                                    question = fc.args.get("question", "")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'analyze_screen' q='{question}'")
+                                    result_str = await self.system_agent.analyze_screen(question)
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
                         if function_responses:
                             await self.session.send_tool_response(function_responses=function_responses)
                 
