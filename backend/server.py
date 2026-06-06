@@ -455,6 +455,16 @@ async def analyze_document(sid, data):
         await sio.emit('document_status', {'status': 'error'})
 
 @sio.event
+async def get_security_log(sid):
+    """Return JARVIS's security audit log (sensitive actions + blocked attempts)."""
+    try:
+        import security
+        await sio.emit('security_log', {'events': security.get_audit_log()})
+    except Exception as e:
+        print(f"[get_security_log] error: {e}", flush=True)
+        await sio.emit('security_log', {'events': []})
+
+@sio.event
 async def get_memory(sid):
     """Return JARVIS's long-term memory (preferences/facts/parts) for the UI panel."""
     global audio_loop

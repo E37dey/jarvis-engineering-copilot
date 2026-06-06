@@ -20,6 +20,7 @@ import mss.tools
 from PIL import Image
 import anthropic
 from dotenv import load_dotenv
+import security
 
 load_dotenv()
 
@@ -52,6 +53,9 @@ class SystemAgent:
 
     async def open_path(self, path: str) -> str:
         path = os.path.expandvars(os.path.expanduser((path or "").strip()))
+        ok, reason = security.check_path(path)
+        if not ok:
+            return reason
         if not os.path.exists(path):
             return f"Path not found: {path}"
         try:
@@ -69,6 +73,9 @@ class SystemAgent:
         command = (command or "").strip()
         if not command:
             return "No command provided."
+        ok, reason = security.check_command(command)
+        if not ok:
+            return reason
         try:
             proc = await asyncio.to_thread(
                 subprocess.run, command, shell=True, capture_output=True, text=True, timeout=30
@@ -80,7 +87,7 @@ class SystemAgent:
                 result += f"\n[stderr] {err}"
             if proc.returncode != 0:
                 result = f"[exit {proc.returncode}] " + result
-            return result[:2000]
+            return security.redact(result[:2000])  # scrub any leaked secrets
         except subprocess.TimeoutExpired:
             return "Command timed out after 30s."
         except Exception as e:

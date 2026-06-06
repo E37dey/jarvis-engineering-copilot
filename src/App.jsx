@@ -21,6 +21,7 @@ import JarvisTelemetry from './components/JarvisTelemetry';
 import DiagnosisPanel from './components/DiagnosisPanel';
 import MemoryPanel from './components/MemoryPanel';
 import PrintReadinessPanel from './components/PrintReadinessPanel';
+import SecurityPanel from './components/SecurityPanel';
 
 
 
@@ -59,6 +60,8 @@ function App() {
     const [memory, setMemory] = useState(null); // Phase 2 long-term memory
     const [showMemory, setShowMemory] = useState(false);
     const [printAnalysis, setPrintAnalysis] = useState(null); // Phase 4 DFM readout
+    const [securityLog, setSecurityLog] = useState(null); // security audit log
+    const [showSecurity, setShowSecurity] = useState(false);
     const [isVideoOn, setIsVideoOn] = useState(false); // Video state
     const [messages, setMessages] = useState([]);
     const [inputValue, setInputValue] = useState('');
@@ -502,6 +505,11 @@ function App() {
             setPrintAnalysis(data);
         });
 
+        // Security audit log
+        socket.on('security_log', (data) => {
+            setSecurityLog(data);
+        });
+
         // Handle Print Window Request (from CadWindow)
         socket.on('request_print_window', () => {
             setShowPrinterWindow(true);
@@ -664,6 +672,7 @@ function App() {
             socket.off('diagnosis_result');
             socket.off('memory_data');
             socket.off('print_analysis');
+            socket.off('security_log');
             socket.off('kasa_devices');
             socket.off('printer_list');
             socket.off('slicing_progress');
@@ -1183,6 +1192,12 @@ function App() {
         };
         reader.readAsDataURL(file);
         e.target.value = ''; // allow re-uploading the same file
+    };
+
+    // --- Security panel ---
+    const toggleSecurity = () => {
+        if (!showSecurity) socket.emit('get_security_log');
+        setShowSecurity((s) => !s);
     };
 
     // --- Phase 2: long-term memory panel ---
@@ -1784,6 +1799,8 @@ function App() {
                         onAnalyzeDoc={openDocPicker}
                         onToggleMemory={toggleMemory}
                         showMemory={showMemory}
+                        onToggleSecurity={toggleSecurity}
+                        showSecurity={showSecurity}
                         onToggleHand={() => setIsHandTrackingEnabled(!isHandTrackingEnabled)}
                         onToggleKasa={toggleKasaWindow}
                         showKasaWindow={showKasaWindow}
@@ -1837,6 +1854,11 @@ function App() {
                 {/* Long-term Memory Panel (Phase 2) */}
                 {showMemory && (
                     <MemoryPanel data={memory} onClose={() => setShowMemory(false)} onForget={forgetMemory} />
+                )}
+
+                {/* Security / permissions panel */}
+                {showSecurity && (
+                    <SecurityPanel data={securityLog} onClose={() => setShowSecurity(false)} />
                 )}
 
                 {/* Print-readiness / DFM panel (Phase 4) */}

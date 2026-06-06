@@ -1,5 +1,5 @@
 import React from 'react';
-import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Lightbulb, Printer, Globe, Box, ScanSearch, BrainCircuit, FileText } from 'lucide-react';
+import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Lightbulb, Printer, Globe, Box, ScanSearch, BrainCircuit, FileText, ShieldCheck } from 'lucide-react';
 
 const ToolsModule = ({
     isConnected,
@@ -20,6 +20,8 @@ const ToolsModule = ({
     onAnalyzeDoc,
     onToggleMemory,
     showMemory,
+    onToggleSecurity,
+    showSecurity,
     onToggleKasa,
     showKasaWindow,
     onTogglePrinter,
@@ -135,6 +137,18 @@ const ToolsModule = ({
                         } `}
                 >
                     <FileText size={24} />
+                </button>
+
+                {/* Security / permissions */}
+                <button
+                    onClick={onToggleSecurity}
+                    title="Security & permissions"
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${showSecurity
+                        ? 'border-green-300 bg-green-400/15 text-green-200 shadow-[0_0_15px_rgba(34,197,94,0.35)]'
+                        : 'border-green-800/60 text-green-600 hover:border-green-400 hover:text-green-300 hover:bg-green-500/10'
+                        } `}
+                >
+                    <ShieldCheck size={24} />
                 </button>
 
                 {/* Long-term Memory (Phase 2) */}
