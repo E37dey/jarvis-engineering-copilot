@@ -256,6 +256,18 @@ generate_lattice_tool = {
         "wall_level": {"type": "NUMBER", "description": "Density knob 0.1 (airy) to 0.8 (dense), default 0.3."},
         "pattern": {"type": "STRING", "description": "'gyroid' (default, self-supporting) or 'schwarz' (stiffer, larger pores)."}}}
 }
+open_in_freecad_tool = {
+    "name": "open_in_freecad",
+    "description": "Open the current/last CAD model (its editable STEP) in the full FreeCAD parametric editor for hands-on editing. Use when the user wants to edit/tweak/open the model in FreeCAD or a real CAD program.",
+    "parameters": {"type": "OBJECT", "properties": {}}
+}
+freecad_convert_tool = {
+    "name": "freecad_convert",
+    "description": "Use FreeCAD to convert the current model to another CAD format: 'iges' (interchange), 'brep', or 'step'. Set from_mesh=true to turn the last STL MESH into a watertight solid STEP (useful right after a scan / reverse-engineering to get a real solid).",
+    "parameters": {"type": "OBJECT", "properties": {
+        "target_format": {"type": "STRING", "description": "iges | step | brep"},
+        "from_mesh": {"type": "BOOLEAN", "description": "If true, convert the last STL mesh into a solid STEP."}}, "required": ["target_format"]}
+}
 image_to_cad_tool = {
     "name": "image_to_cad",
     "description": "Convert a 2D CAD DRAWING/blueprint image into a 3D CAD model (cad3dify-style). Reads the orthographic views and dimensions on the drawing and reconstructs the parametric solid (STEP/STL). Uses the most recently UPLOADED image if there is one, otherwise the live camera. Use when the user wants to turn a 2D drawing/sketch/blueprint into a 3D model.",
@@ -281,7 +293,7 @@ source_part_tool = {
         "download": {"type": "BOOLEAN", "description": "If true, download the top match's STEP file into the current project."}}, "required": ["query"]}
 }
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool, make_drawing_tool, image_to_cad_tool] + tools_list[0]['function_declarations'][1:]}]
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool, make_drawing_tool, image_to_cad_tool, open_in_freecad_tool, freecad_convert_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -315,6 +327,8 @@ config = types.LiveConnectConfig(
         "laser/CNC of the current part, use make_drawing (front/top/right + isometric, DXF + SVG). "
         "2D->3D: when the user uploads or shows a 2D CAD drawing/blueprint and wants it as a 3D model, "
         "use image_to_cad to reconstruct the solid from the views and dimensions. "
+        "FREECAD: to hand a model to a full CAD editor for manual work use open_in_freecad; to convert "
+        "formats (IGES/BREP/STEP) or turn a scanned STL mesh into a solid STEP use freecad_convert. "
         "GENERATIVE DESIGN: for lightweighting, breathability, or energy absorption, use "
         "generate_lattice to produce a self-supporting TPMS (gyroid/schwarz) infill block. "
         "PARTS SOURCING: before designing around standard hardware (bearings, screws, motors, "
@@ -879,8 +893,9 @@ class AudioLoop:
 
             # STEP-first multi-format export summary (text-to-cad inspired).
             exports = cad_data.get("exports") or {}
-            # Remember the editable STEP master so make_drawing can use it later.
+            # Remember the editable STEP master + STL so drawing/FreeCAD tools can use them.
             self._last_step_path = exports.get("step") or getattr(self, "_last_step_path", None)
+            self._last_model_path = cad_data.get("file_path") or getattr(self, "_last_model_path", None)
             export_summary = ""
             if exports:
                 step_path = exports.get("step")
@@ -1027,6 +1042,48 @@ class AudioLoop:
             img_b64, notes=notes, media_type=media, output_dir=cad_output_dir, mode="drawing")
         await self._finalize_cad_result(cad_data, f"2D->3D from drawing: {notes or src}",
                                         kind="2D-to-3D conversion")
+
+    async def handle_freecad_convert(self, target_format="iges", from_mesh=False):
+        """Convert the current model to another CAD format via headless FreeCAD.
+        from_mesh: turn the last STL mesh into a solid STEP."""
+        import freecad_bridge as fcb
+        if from_mesh:
+            src = getattr(self, "_last_model_path", None)  # STL
+            target_format = "step"
+        else:
+            src = getattr(self, "_last_step_path", None) or getattr(self, "_last_model_path", None)
+        print(f"[ADA DEBUG] [FREECAD] convert src={src} -> {target_format} (from_mesh={from_mesh})")
+        if not src or not os.path.exists(src):
+            try:
+                await self.session.send(input="System Notification: No model available to convert. "
+                                        "Tell the user to create or reverse-engineer a part first.", end_of_turn=True)
+            except Exception:
+                pass
+            return
+        cad_dir = str(self.project_manager.get_current_project_path() / "cad")
+        info = await asyncio.to_thread(fcb.convert, src, target_format, cad_dir)
+        if info.get("error"):
+            try:
+                await self.session.send(input=f"System Notification: FreeCAD conversion failed: {info['error']}", end_of_turn=True)
+            except Exception:
+                pass
+            return
+        out = info["out"]
+        try:
+            self.project_manager.save_cad_artifact(out, f"FreeCAD {target_format.upper()}")
+        except Exception as e:
+            print(f"[ADA DEBUG] [ERR] save converted file: {e}")
+        if from_mesh:
+            # The mesh is now a real solid — make it the active STEP for downstream tools.
+            self._last_step_path = out
+        msg = ("FreeCAD turned the mesh into a solid STEP" if from_mesh
+               else f"FreeCAD exported the model to {target_format.upper()}")
+        try:
+            await self.session.send(
+                input=f"System Notification: {msg}, saved to the project ({os.path.basename(out)}). "
+                      "Tell the user it's ready.", end_of_turn=True)
+        except Exception as e:
+            print(f"[ADA DEBUG] [ERR] FreeCAD notify failed: {e}")
 
     async def handle_lattice_request(self, params):
         """Generative/additive: build a TPMS lattice (gyroid/schwarz) and treat the
@@ -1309,7 +1366,7 @@ class AudioLoop:
                         print("The tool was called")
                         function_responses = []
                         for fc in response.tool_call.function_calls:
-                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent", "source_part", "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad"]:
+                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent", "source_part", "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad", "open_in_freecad", "freecad_convert"]:
                                 prompt = fc.args.get("prompt", "") # Prompt is not present for all tools
 
                                 # Safety: ALWAYS confirm destructive/system actions, regardless of
@@ -1317,7 +1374,8 @@ class AudioLoop:
                                 _DANGEROUS = {"run_command", "launch_app", "open_path", "write_file"}
                                 _READONLY = {"analyze_screen", "remember", "look_at_camera",
                                              "save_skill", "schedule_task", "spawn_subagent", "source_part",
-                                             "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad"}
+                                             "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad",
+                                             "open_in_freecad", "freecad_convert"}
                                 if fc.name in _DANGEROUS:
                                     confirmation_required = True
                                 elif fc.name in _READONLY:
@@ -1416,6 +1474,26 @@ class AudioLoop:
                                     function_responses.append(types.FunctionResponse(
                                         id=fc.id, name=fc.name,
                                         response={"result": "Converting the 2D drawing into a 3D model now — do not reply to this message."}))
+
+                                elif fc.name == "open_in_freecad":
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'open_in_freecad'")
+                                    import freecad_bridge as _fcb
+                                    target = getattr(self, "_last_step_path", None) or getattr(self, "_last_model_path", None)
+                                    if not target:
+                                        result_str = "There's no model open yet, Sir — design or reverse-engineer a part first."
+                                    else:
+                                        result_str = await asyncio.to_thread(_fcb.open_gui, target)
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
+
+                                elif fc.name == "freecad_convert":
+                                    target_format = fc.args.get("target_format", "iges")
+                                    from_mesh = bool(fc.args.get("from_mesh", False))
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'freecad_convert' fmt={target_format} from_mesh={from_mesh}")
+                                    asyncio.create_task(self.handle_freecad_convert(target_format, from_mesh))
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name,
+                                        response={"result": "Converting with FreeCAD now — do not reply to this message."}))
 
                                 elif fc.name == "run_web_agent":
                                     print(f"[ADA DEBUG] [TOOL] Tool Call: 'run_web_agent' with prompt='{prompt}'")
