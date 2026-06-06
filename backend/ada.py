@@ -465,7 +465,7 @@ class AudioLoop:
         """Push-to-talk released: flush buffered mic audio, then mark turn end so
         Gemini finalizes and replies."""
         if self.out_queue is not None:
-            for _ in range(25):  # let buffered mic chunks drain (~0.5s max)
+            for _ in range(12):  # let buffered mic chunks drain (~0.24s max)
                 if self.out_queue.empty():
                     break
                 await asyncio.sleep(0.02)

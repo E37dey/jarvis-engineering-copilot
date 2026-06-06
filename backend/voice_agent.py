@@ -14,8 +14,8 @@ ELEVEN_BASE = "https://api.elevenlabs.io/v1"
 
 # Default premade voice: "Daniel" — British, deep, authoritative. A good JARVIS.
 DEFAULT_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"
-# Turbo model: low latency, good quality, cheaper. Good for conversational use.
-DEFAULT_MODEL_ID = "eleven_turbo_v2_5"
+# Flash model: lowest latency (good for snappy conversation). Override via env.
+DEFAULT_MODEL_ID = "eleven_flash_v2_5"
 
 
 class JarvisVoice:
@@ -35,7 +35,7 @@ class JarvisVoice:
             return
         # optimize_streaming_latency trades a little quality for faster first audio.
         url = (f"{ELEVEN_BASE}/text-to-speech/{self.voice_id}/stream"
-               f"?output_format=pcm_24000&optimize_streaming_latency=2")
+               f"?output_format=pcm_24000&optimize_streaming_latency=3")
         payload = {
             "text": text.strip(),
             "model_id": self.model_id,
