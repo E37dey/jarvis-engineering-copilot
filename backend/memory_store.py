@@ -54,6 +54,26 @@ class MemoryStore:
         self.data["parts"] = self.data["parts"][-50:]  # cap
         self._save()
 
+    def _all_text(self):
+        return " ".join(self.data.get("facts", []) +
+                        [f"{k} {v}" for k, v in self.data.get("preferences", {}).items()]).lower()
+
+    def get_material(self, default="petg"):
+        """Best-guess filament material from remembered facts/preferences."""
+        text = self._all_text()
+        for m in ("petg", "pla", "abs", "asa", "tpu", "nylon"):
+            if m in text:
+                return m
+        return default
+
+    def get_bed(self, default=(220.0, 220.0)):
+        """Best-guess printer bed size (mm) from remembered facts/preferences."""
+        import re
+        m = re.search(r'(\d{2,3})\s*(?:x|by|×|\*)\s*(\d{2,3})', self._all_text())
+        if m:
+            return (float(m.group(1)), float(m.group(2)))
+        return default
+
     def summary(self):
         """Concise text block for injection into JARVIS's startup context."""
         lines = []

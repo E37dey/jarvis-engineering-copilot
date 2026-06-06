@@ -20,6 +20,7 @@ import JarvisHud from './components/JarvisHud';
 import JarvisTelemetry from './components/JarvisTelemetry';
 import DiagnosisPanel from './components/DiagnosisPanel';
 import MemoryPanel from './components/MemoryPanel';
+import PrintReadinessPanel from './components/PrintReadinessPanel';
 
 
 
@@ -57,6 +58,7 @@ function App() {
     const [diagnosis, setDiagnosis] = useState(null); // Phase 3 broken-part diagnosis
     const [memory, setMemory] = useState(null); // Phase 2 long-term memory
     const [showMemory, setShowMemory] = useState(false);
+    const [printAnalysis, setPrintAnalysis] = useState(null); // Phase 4 DFM readout
     const [isVideoOn, setIsVideoOn] = useState(false); // Video state
     const [messages, setMessages] = useState([]);
     const [inputValue, setInputValue] = useState('');
@@ -495,6 +497,11 @@ function App() {
             setMemory(data);
         });
 
+        // Phase 4: print-readiness / DFM analysis
+        socket.on('print_analysis', (data) => {
+            setPrintAnalysis(data);
+        });
+
         // Handle Print Window Request (from CadWindow)
         socket.on('request_print_window', () => {
             setShowPrinterWindow(true);
@@ -656,6 +663,7 @@ function App() {
             socket.off('diagnosis_status');
             socket.off('diagnosis_result');
             socket.off('memory_data');
+            socket.off('print_analysis');
             socket.off('kasa_devices');
             socket.off('printer_list');
             socket.off('slicing_progress');
@@ -1811,6 +1819,9 @@ function App() {
                 {showMemory && (
                     <MemoryPanel data={memory} onClose={() => setShowMemory(false)} onForget={forgetMemory} />
                 )}
+
+                {/* Print-readiness / DFM panel (Phase 4) */}
+                <PrintReadinessPanel data={printAnalysis} onClose={() => setPrintAnalysis(null)} />
 
                 {/* Tool Confirmation Modal */}
                 <ConfirmationPopup

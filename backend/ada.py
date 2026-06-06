@@ -234,7 +234,7 @@ from kasa_agent import KasaAgent
 from printer_agent import PrinterAgent
 
 class AudioLoop:
-    def __init__(self, video_mode=DEFAULT_MODE, on_audio_data=None, on_video_frame=None, on_cad_data=None, on_web_data=None, on_transcription=None, on_tool_confirmation=None, on_cad_status=None, on_cad_thought=None, on_project_update=None, on_device_update=None, on_error=None, input_device_index=None, input_device_name=None, output_device_index=None, kasa_agent=None):
+    def __init__(self, video_mode=DEFAULT_MODE, on_audio_data=None, on_video_frame=None, on_cad_data=None, on_web_data=None, on_transcription=None, on_tool_confirmation=None, on_cad_status=None, on_cad_thought=None, on_print_analysis=None, on_project_update=None, on_device_update=None, on_error=None, input_device_index=None, input_device_name=None, output_device_index=None, kasa_agent=None):
         self.video_mode = video_mode
         self.on_audio_data = on_audio_data
         self.on_video_frame = on_video_frame
@@ -244,6 +244,7 @@ class AudioLoop:
         self.on_tool_confirmation = on_tool_confirmation 
         self.on_cad_status = on_cad_status
         self.on_cad_thought = on_cad_thought
+        self.on_print_analysis = on_print_analysis
         self.on_project_update = on_project_update
         self.on_device_update = on_device_update
         self.on_error = on_error
@@ -677,8 +678,27 @@ class AudioLoop:
             if getattr(self, "memory", None):
                 self.memory.log_part(prompt)
 
+            # Phase 4: DFM / print-readiness analysis (personalised via memory).
+            dfm_summary = ""
+            try:
+                stl_path = cad_data.get('file_path')
+                if stl_path and os.path.exists(stl_path):
+                    from print_analysis import analyze_stl, summary_line
+                    bed = self.memory.get_bed() if getattr(self, "memory", None) else (220.0, 220.0)
+                    material = self.memory.get_material() if getattr(self, "memory", None) else "petg"
+                    analysis = analyze_stl(stl_path, bed=bed, material=material)
+                    if not analysis.get("error"):
+                        if self.on_print_analysis:
+                            self.on_print_analysis(analysis)
+                        dfm_summary = summary_line(analysis)
+                        print(f"[ADA DEBUG] [DFM] {dfm_summary}")
+            except Exception as e:
+                print(f"[ADA DEBUG] [ERR] Print analysis failed: {e}")
+
             # Notify the model that the task is done - this triggers speech about completion
-            completion_msg = "System Notification: CAD generation is complete! The 3D model is now displayed for the user. Let them know it's ready."
+            completion_msg = ("System Notification: CAD generation is complete! The 3D model is now displayed. "
+                              "Tell the user it's ready and, if there are any concerns, mention them briefly. "
+                              + (f"\n{dfm_summary}" if dfm_summary else ""))
             try:
                 await self.session.send(input=completion_msg, end_of_turn=True)
                 print(f"[ADA DEBUG] [NOTE] Sent completion notification to model.")

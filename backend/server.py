@@ -254,6 +254,10 @@ async def start_audio(sid, data=None):
     def on_cad_thought(thought_text):
         asyncio.create_task(sio.emit('cad_thought', {'text': thought_text}))
 
+    # Callback to send print-readiness / DFM analysis to frontend (Phase 4)
+    def on_print_analysis(analysis):
+        asyncio.create_task(sio.emit('print_analysis', analysis))
+
     # Callback to send Project Update to frontend
     def on_project_update(project_name):
         print(f"Sending Project Update: {project_name}")
@@ -282,6 +286,7 @@ async def start_audio(sid, data=None):
             on_tool_confirmation=on_tool_confirmation,
             on_cad_status=on_cad_status,
             on_cad_thought=on_cad_thought,
+            on_print_analysis=on_print_analysis,
             on_project_update=on_project_update,
             on_device_update=on_device_update,
             on_error=on_error,
