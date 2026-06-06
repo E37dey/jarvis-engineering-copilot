@@ -245,8 +245,26 @@ spawn_subagent_tool = {
     "parameters": {"type": "OBJECT", "properties": {
         "task": {"type": "STRING", "description": "The self-contained task for the sub-agent."}}, "required": ["task"]}
 }
+generate_lattice_tool = {
+    "name": "generate_lattice",
+    "description": "Generate a generative/additive LATTICE block — a TPMS infill (gyroid or schwarz) for lightweighting, energy absorption, or breathable structure. Self-supporting and ideal for FDM. Use when the user wants a lightweight/honeycomb/lattice/infill structure or to reduce material/weight.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "size_x": {"type": "NUMBER", "description": "Block X size in mm (default 40)."},
+        "size_y": {"type": "NUMBER", "description": "Block Y size in mm (default 40)."},
+        "size_z": {"type": "NUMBER", "description": "Block Z size in mm (default 40)."},
+        "cell_mm": {"type": "NUMBER", "description": "Unit-cell size in mm; smaller = finer (default 8)."},
+        "wall_level": {"type": "NUMBER", "description": "Density knob 0.1 (airy) to 0.8 (dense), default 0.3."},
+        "pattern": {"type": "STRING", "description": "'gyroid' (default, self-supporting) or 'schwarz' (stiffer, larger pores)."}}}
+}
+source_part_tool = {
+    "name": "source_part",
+    "description": "Look up a REAL off-the-shelf component (bearing, fastener/screw, stepper/servo motor, MCU board, linear rail, gear) in the step.parts catalog (12,000+ real STEP models) and optionally download its manufacturer STEP into the project. Use this to design AROUND standard hardware with exact dimensions instead of guessing — e.g. before modelling a bearing seat, source the bearing.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "query": {"type": "STRING", "description": "What to find, e.g. '608 bearing', 'M4x20 socket head cap screw', 'NEMA 17 stepper'."},
+        "download": {"type": "BOOLEAN", "description": "If true, download the top match's STEP file into the current project."}}, "required": ["query"]}
+}
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool] + tools_list[0]['function_declarations'][1:]}]
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -273,6 +291,11 @@ config = types.LiveConnectConfig(
         "plan in one short sentence and proceed, only pausing for genuinely destructive system actions. "
         "You can also control the computer (launch_app, run_command, open_path), read the screen "
         "(analyze_screen), and remember things (remember) — use them when they help the task. "
+        "GENERATIVE DESIGN: for lightweighting, breathability, or energy absorption, use "
+        "generate_lattice to produce a self-supporting TPMS (gyroid/schwarz) infill block. "
+        "PARTS SOURCING: before designing around standard hardware (bearings, screws, motors, "
+        "MCU boards, rails), use source_part to look up the REAL component in the step.parts catalog "
+        "and get exact dimensions — download its STEP when the design needs to mate to it. "
         "ADVANCED CAPABILITIES: when you work out a reusable multi-step procedure worth keeping, "
         "save it with save_skill so you can reuse and refine it later. Use schedule_task to set "
         "reminders or deferred checks that should fire unattended. Use spawn_subagent to delegate a "
@@ -870,7 +893,90 @@ class AudioLoop:
             except Exception:
                 pass
 
+    async def handle_lattice_request(self, params):
+        """Generative/additive: build a TPMS lattice (gyroid/schwarz) and treat the
+        resulting mesh exactly like a CAD model (display, save, DFM analysis)."""
+        import datetime
+        print(f"[ADA DEBUG] [LATTICE] Background Task Started: {params}")
+        if self.on_cad_status:
+            self.on_cad_status("generating")
 
+        # Auto-create a project if we're still in temp (mirror handle_cad_request).
+        if self.project_manager.current_project == "temp":
+            new_project_name = f"Project_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            if self.project_manager.create_project(new_project_name)[0]:
+                self.project_manager.switch_project(new_project_name)
+                if self.on_project_update:
+                    self.on_project_update(new_project_name)
+
+        cad_dir = str(self.project_manager.get_current_project_path() / "cad")
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_stl = os.path.join(cad_dir, f"lattice_{ts}.stl")
+
+        def _gen():
+            import lattice
+            return lattice.generate_lattice(
+                out_stl,
+                size_mm=(float(params.get("size_x", 40)), float(params.get("size_y", 40)),
+                         float(params.get("size_z", 40))),
+                cell_mm=float(params.get("cell_mm", 8)),
+                wall_level=float(params.get("wall_level", 0.3)),
+                pattern=str(params.get("pattern", "gyroid")),
+            )
+
+        try:
+            info = await asyncio.to_thread(_gen)
+        except Exception as e:
+            print(f"[ADA DEBUG] [ERR] Lattice generation failed: {e}")
+            info = {"error": str(e)}
+
+        if info.get("error") or not os.path.exists(out_stl):
+            if self.on_cad_status:
+                self.on_cad_status("failed")
+            try:
+                await self.session.send(
+                    input=f"System Notification: Lattice generation failed: {info.get('error', 'no output')}",
+                    end_of_turn=True)
+            except Exception:
+                pass
+            return
+
+        # Dispatch to the 3D viewer (same channel as CAD models).
+        import base64 as _b64
+        with open(out_stl, "rb") as f:
+            cad_data = {"format": "stl", "data": _b64.b64encode(f.read()).decode("utf-8"),
+                        "file_path": out_stl}
+        if self.on_cad_data:
+            self.on_cad_data(cad_data)
+        self.project_manager.save_cad_artifact(out_stl, f"Lattice: {info.get('pattern')}")
+        if getattr(self, "memory", None):
+            self.memory.log_part(f"{info.get('pattern')} lattice")
+
+        # DFM analysis + spoken summary.
+        from lattice import summary_line as _lat_summary
+        lat_line = _lat_summary(info)
+        dfm_summary = ""
+        try:
+            from print_analysis import analyze_stl, summary_line
+            bed = self.memory.get_bed() if getattr(self, "memory", None) else (220.0, 220.0)
+            material = self.memory.get_material() if getattr(self, "memory", None) else "petg"
+            analysis = analyze_stl(out_stl, bed=bed, material=material)
+            if not analysis.get("error"):
+                if self.on_print_analysis:
+                    self.on_print_analysis(analysis)
+                dfm_summary = summary_line(analysis)
+        except Exception as e:
+            print(f"[ADA DEBUG] [ERR] Lattice DFM failed: {e}")
+
+        try:
+            await self.session.send(
+                input=("System Notification: Lattice generation complete and displayed. "
+                       f"Tell the user it's ready. {lat_line} "
+                       "Mention it's self-supporting and good for lightweighting. "
+                       + (f"\n{dfm_summary}" if dfm_summary else "")),
+                end_of_turn=True)
+        except Exception as e:
+            print(f"[ADA DEBUG] [ERR] Lattice completion notify failed: {e}")
 
     async def handle_write_file(self, path, content):
         print(f"[ADA DEBUG] [FS] Writing file: '{path}'")
@@ -1068,14 +1174,15 @@ class AudioLoop:
                         print("The tool was called")
                         function_responses = []
                         for fc in response.tool_call.function_calls:
-                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent"]:
+                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent", "source_part", "generate_lattice"]:
                                 prompt = fc.args.get("prompt", "") # Prompt is not present for all tools
 
                                 # Safety: ALWAYS confirm destructive/system actions, regardless of
                                 # settings; auto-allow read-only ones; others use the settings dict.
                                 _DANGEROUS = {"run_command", "launch_app", "open_path", "write_file"}
                                 _READONLY = {"analyze_screen", "remember", "look_at_camera",
-                                             "save_skill", "schedule_task", "spawn_subagent"}
+                                             "save_skill", "schedule_task", "spawn_subagent", "source_part",
+                                             "generate_lattice"}
                                 if fc.name in _DANGEROUS:
                                     confirmation_required = True
                                 elif fc.name in _READONLY:
@@ -1144,7 +1251,14 @@ class AudioLoop:
                                     
                                     asyncio.create_task(self.handle_cad_request(prompt))
                                     # No function response needed - model already acknowledged when user asked
-                                
+
+                                elif fc.name == "generate_lattice":
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'generate_lattice' args={fc.args}")
+                                    asyncio.create_task(self.handle_lattice_request(dict(fc.args)))
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name,
+                                        response={"result": "Generating the lattice now — do not reply to this message."}))
+
                                 elif fc.name == "run_web_agent":
                                     print(f"[ADA DEBUG] [TOOL] Tool Call: 'run_web_agent' with prompt='{prompt}'")
                                     asyncio.create_task(self.handle_web_agent_request(prompt))
@@ -1554,6 +1668,26 @@ class AudioLoop:
                                     task = fc.args.get("task", "")
                                     print(f"[ADA DEBUG] [TOOL] Tool Call: 'spawn_subagent' task='{task[:60]}'")
                                     result_str = await self.system_agent.spawn_subagent(task)
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
+
+                                elif fc.name == "source_part":
+                                    query = fc.args.get("query", ""); download = bool(fc.args.get("download", False))
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'source_part' q='{query}' download={download}")
+                                    import parts_source as _ps
+                                    results = await asyncio.to_thread(_ps.search, query, 5)
+                                    result_str = _ps.format_results(results)
+                                    if download and results and not results[0].get("error"):
+                                        cad_dir = str(self.project_manager.get_current_project_path() / "cad")
+                                        path = await asyncio.to_thread(_ps.download_step, results[0], cad_dir)
+                                        if path:
+                                            try:
+                                                self.project_manager.save_cad_artifact(path, f"Sourced part: {results[0].get('name')}")
+                                            except Exception as e:
+                                                print(f"[ADA DEBUG] [ERR] save sourced part: {e}")
+                                            result_str += f"\nDownloaded the manufacturer STEP for '{results[0].get('name')}' into the project, Sir."
+                                        else:
+                                            result_str += "\n(I found it but couldn't download the STEP file.)"
                                     function_responses.append(types.FunctionResponse(
                                         id=fc.id, name=fc.name, response={"result": result_str}))
                         if function_responses:
