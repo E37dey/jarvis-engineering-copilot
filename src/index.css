@@ -258,3 +258,24 @@ body {
   height: 1px; width: 100%;
   background: linear-gradient(90deg, transparent, rgba(245,196,81,0.4), rgba(34,211,238,0.4), transparent);
 }
+
+/* ============================================================
+   DASHBOARD WIDGETS (Iron-Man standby HUD)
+   ============================================================ */
+/* Rotating radar sweep wedge */
+.j-radar-sweep {
+  background: conic-gradient(from 0deg,
+    rgba(34,211,238,0.35) 0deg,
+    rgba(34,211,238,0.10) 25deg,
+    transparent 60deg 360deg);
+  -webkit-mask: radial-gradient(circle, #000 60%, transparent 61%);
+          mask: radial-gradient(circle, #000 60%, transparent 61%);
+  animation: spin 3.2s linear infinite;
+}
+
+/* Pulsing detection blip */
+.j-blip { animation: jBlip 2s ease-in-out infinite; }
+@keyframes jBlip {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50%      { opacity: 0.35; transform: scale(1.5); }
+}

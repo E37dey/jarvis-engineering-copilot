@@ -18,6 +18,7 @@ import SettingsWindow from './components/SettingsWindow';
 import JarvisBoot from './components/JarvisBoot';
 import JarvisHud from './components/JarvisHud';
 import JarvisTelemetry from './components/JarvisTelemetry';
+import JarvisDashboard from './components/JarvisDashboard';
 import DiagnosisPanel from './components/DiagnosisPanel';
 import MemoryPanel from './components/MemoryPanel';
 import PrintReadinessPanel from './components/PrintReadinessPanel';
@@ -1493,12 +1494,11 @@ function App() {
             {/* Ambient holographic HUD frame (grid, scanlines, corner brackets) */}
             <JarvisHud />
 
-            {/* Side telemetry HUD (real CPU/MEM/uptime + status) */}
-            <JarvisTelemetry
+            {/* Full Iron-Man standby dashboard (corner/edge panels, real telemetry) */}
+            <JarvisDashboard
                 fps={fps}
                 status={status}
                 isConnected={isConnected}
-                isMuted={isMuted}
                 isTalking={isTalking}
                 printerCount={printerCount}
             />
