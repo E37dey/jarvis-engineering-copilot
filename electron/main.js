@@ -88,6 +88,7 @@ function startPythonBackend() {
     console.log(`Using Python interpreter: ${pythonCmd}`);
     pythonProcess = spawn(pythonCmd, [scriptPath], {
         cwd: path.join(__dirname, '../backend'),
+        env: { ...process.env, PYTHONUNBUFFERED: '1' }, // real-time backend logs
     });
 
     pythonProcess.stdout.on('data', (data) => {

@@ -347,16 +347,34 @@ class AudioLoop:
 
     async def _speak(self, text):
         """Synthesize `text` via ElevenLabs and stream PCM into the playback queue.
-        Interruptible: if _speech_gen changes (user spoke / queue cleared), stop."""
+        Interruptible: if _speech_gen changes (user spoke / queue cleared), stop.
+
+        ElevenLabs streams arbitrary-length HTTP chunks, but the output stream is
+        16-bit (2 bytes/sample). We carry any stray odd byte across chunks and
+        coalesce into ~4 KB blocks so playback is sample-aligned and smooth —
+        otherwise a single odd-length chunk shifts every later sample -> white noise.
+        """
         gen = self._speech_gen
+        BLOCK = 4096  # bytes (~85 ms at 24kHz/16-bit mono)
+        buf = bytearray()
         try:
             print(f"[VOICE] Speaking: {text[:80]!r}")
             async for chunk in self.voice.synthesize(text):
                 if gen != self._speech_gen:
                     print("[VOICE] Speech interrupted.")
                     return
-                if self.audio_in_queue is not None:
-                    self.audio_in_queue.put_nowait(chunk)
+                buf.extend(chunk)
+                # Emit full, 2-byte-aligned blocks; keep the remainder buffered.
+                while len(buf) >= BLOCK:
+                    n = BLOCK - (BLOCK % 2)
+                    if self.audio_in_queue is not None:
+                        self.audio_in_queue.put_nowait(bytes(buf[:n]))
+                    del buf[:n]
+            # Flush remaining whole samples (drop a trailing odd byte if any)
+            if gen == self._speech_gen and self.audio_in_queue is not None:
+                tail = len(buf) - (len(buf) % 2)
+                if tail:
+                    self.audio_in_queue.put_nowait(bytes(buf[:tail]))
         except Exception as e:
             print(f"[VOICE] _speak error: {type(e).__name__}: {e}")
 
