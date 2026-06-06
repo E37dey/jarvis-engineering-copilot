@@ -141,6 +141,11 @@ engineering knowledge base (RAG).
 **Mesh & interop:** import + modify STL/STEP; mesh repair; **Fusion 360 interop**
 (bridge to existing CAD-Assistant add-in).
 
+**Printing integrations:** **Bambu Lab support** (user has occasional, non-owned access;
+SimplyPrint Bambu connector already runs on this machine on port 8000). ada_v2 supports
+Moonraker/OctoPrint/PrusaLink only — Bambu uses its own MQTT/cloud protocol, so this is a
+real integration task. Promote when reliable printer access exists.
+
 **Moonshots:** AR overlay (ghost the repair part onto the broken object); local model
 fallback (when a GPU arrives); vendor sourcing (find/order an M3 bolt with approval);
 mobile companion (snap broken part on phone -> lands in ADA).
@@ -149,7 +154,20 @@ mobile companion (snap broken part on phone -> lands in ADA).
 print-orientation optimizer; material selector advisor; datasheet ingestion;
 Fusion 360 interop.
 
-## 11. Risks
+## 11. Phase 0 outcome (2026-06-06)
+
+Liftoff succeeded; **escape hatch not needed** (Approach A holds).
+- Node deps installed (271 pkgs).
+- Conda env `ada_v2` created from **conda-forge** (Anaconda ToS gate blocked default channels);
+  Python 3.11.15. All backend imports load (MediaPipe, build123d/OCP, PyAudio).
+- `electron/main.js`: backend interpreter now resolved from `ADA_PYTHON_PATH` in `.env`
+  (was hardcoded `spawn('python')` -> would have used system Python 3.14).
+- **Backend port relocated 8000 -> 8237** (SimplyPrint Bambu connector owns 8000).
+  Updated: `backend/server.py`, `electron/main.js` (x3), `src/App.jsx`.
+- Backend boots in ~3s and serves `/status` 200.
+- Pending: real `GEMINI_API_KEY` in `.env`; first full Electron launch.
+
+## 12. Risks
 
 - ada_v2 Windows setup friction (MediaPipe/PyAudio/build123d/Electron) -> escape hatch to C.
 - Cloud cost creep -> confirmation gates on expensive calls.

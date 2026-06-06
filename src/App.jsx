@@ -18,7 +18,7 @@ import SettingsWindow from './components/SettingsWindow';
 
 
 
-const socket = io('http://localhost:8000');
+const socket = io('http://localhost:8237');
 const { ipcRenderer } = window.require('electron');
 
 function App() {

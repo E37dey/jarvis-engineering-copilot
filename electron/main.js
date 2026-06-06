@@ -1,6 +1,23 @@
 const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const { spawn } = require('child_process');
+
+// Resolve which Python interpreter runs the backend.
+// Priority: ADA_PYTHON_PATH in the project .env  ->  ADA_PYTHON_PATH env var  ->  'python'.
+// This lets the app target the project's conda env instead of whatever 'python'
+// happens to be first on PATH (which on this machine is Python 3.14 with no deps).
+function resolvePythonPath() {
+    const envPath = path.join(__dirname, '..', '.env');
+    try {
+        const txt = fs.readFileSync(envPath, 'utf8');
+        const m = txt.match(/^\s*ADA_PYTHON_PATH\s*=\s*(.+?)\s*$/m);
+        if (m) return m[1].trim().replace(/^["']|["']$/g, '');
+    } catch (e) {
+        // No .env present yet; fall through to env var / default.
+    }
+    return process.env.ADA_PYTHON_PATH || 'python';
+}
 
 // Use ANGLE D3D11 backend - more stable on Windows while keeping WebGL working
 // This fixes "GPU state invalid after WaitForGetOffsetInRange" error
@@ -67,8 +84,9 @@ function startPythonBackend() {
     const scriptPath = path.join(__dirname, '../backend/server.py');
     console.log(`Starting Python backend: ${scriptPath}`);
 
-    // Assuming 'python' is in PATH. In prod, this would be the executable.
-    pythonProcess = spawn('python', [scriptPath], {
+    const pythonCmd = resolvePythonPath();
+    console.log(`Using Python interpreter: ${pythonCmd}`);
+    pythonProcess = spawn(pythonCmd, [scriptPath], {
         cwd: path.join(__dirname, '../backend'),
     });
 
@@ -100,9 +118,9 @@ app.whenReady().then(() => {
         if (mainWindow) mainWindow.close();
     });
 
-    checkBackendPort(8000).then((isTaken) => {
+    checkBackendPort(8237).then((isTaken) => {
         if (isTaken) {
-            console.log('Port 8000 is taken. Assuming backend is already running manually.');
+            console.log('Port 8237 is taken. Assuming backend is already running manually.');
             waitForBackend().then(createWindow);
         } else {
             startPythonBackend();
@@ -141,7 +159,7 @@ function waitForBackend() {
     return new Promise((resolve) => {
         const check = () => {
             const http = require('http');
-            http.get('http://127.0.0.1:8000/status', (res) => {
+            http.get('http://127.0.0.1:8237/status', (res) => {
                 if (res.statusCode === 200) {
                     console.log('Backend is ready!');
                     resolve();

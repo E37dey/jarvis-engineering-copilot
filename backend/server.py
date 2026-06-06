@@ -981,8 +981,8 @@ async def update_tool_permissions(sid, data):
 if __name__ == "__main__":
     uvicorn.run(
         "server:app_socketio", 
-        host="127.0.0.1", 
-        port=8000, 
+        host="127.0.0.1",
+        port=8237,  # was 8000; relocated to avoid SimplyPrint Bambu Lab on 8000
         reload=False, # Reload enabled causes spawn of worker which might miss the event loop policy patch
         loop="asyncio",
         reload_excludes=["temp_cad_gen.py", "output.stl", "*.stl"]
