@@ -99,6 +99,22 @@ def _section(solid, plane):
     return faces
 
 
+def _arcs(edges):
+    """Return [(cx, cy, radius), ...] for OPEN circular arcs (corner fillets)."""
+    res = []
+    for e in edges:
+        if not str(e.geom_type).endswith("CIRCLE"):
+            continue
+        try:
+            p0, p1 = e @ 0, e @ 1
+            if ((p0.X - p1.X) ** 2 + (p0.Y - p1.Y) ** 2) ** 0.5 > 0.05:  # open arc
+                c = e.arc_center
+                res.append((round(c.X, 2), round(c.Y, 2), round(e.radius, 2)))
+        except Exception:
+            pass
+    return res
+
+
 def _bbox(polys):
     xs = [p[0] for pl in polys for p in pl]
     ys = [p[1] for pl in polys for p in pl]
@@ -123,7 +139,7 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG", secti
         except Exception as ex:
             print(f"[drawing] view '{name}' failed: {ex}", flush=True)
             continue
-        vp, hp, circ = _poly(vis), _poly(hid), _circles(vis)
+        vp, hp, circ, arcs = _poly(vis), _poly(hid), _circles(vis), _arcs(vis)
         allp = vp + hp + [[(c[0] + c[2], c[1]), (c[0] - c[2], c[1])] for c in circ]
         if not allp:
             continue
@@ -131,6 +147,7 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG", secti
         sh = lambda pls: [[(x - minx, y - miny) for (x, y) in pl] for pl in pls]
         views[name] = {"vis": sh(vp), "hid": sh(hp),
                        "circ": [(cx - minx, cy - miny, r) for (cx, cy, r) in circ],
+                       "arcs": [(cx - minx, cy - miny, r) for (cx, cy, r) in arcs],
                        "w": maxx - minx, "h": maxy - miny}
     if "front" not in views:
         return {"error": "Projection produced no geometry."}
@@ -213,6 +230,7 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG", secti
         text(ox + vd["w"] / 2, oy + vd["h"] + 6, label, "lbl")
 
     # --- dimension primitives ---
+    TOL = 0.25   # default ± linear tolerance (shown on key dims, GD&T style)
     AR = 1.7
     def harrow(x, y, lft):
         s = 1 if lft else -1
@@ -233,23 +251,24 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG", secti
     def leader(x, y, tx, ty, s, anchor="start"):
         line(x, y, tx, ty, "dim"); el.append(f'<circle cx="{x:.2f}" cy="{Y(y):.2f}" r="0.7" class="arr"/>')
         text(tx + (1 if anchor == "start" else -1), ty + 1, s, "dimt", anchor)
-    def gdt(x, y, sym, tol, datum):
-        # geometric tolerance frame [sym | tol | datum]
-        cells = [sym, tol, datum]
-        cw = [5, 12, 5]; h = 5; cx = x
-        for i, (c, w) in enumerate(zip(cells, cw)):
+    def gdt(x, y, cells):
+        # geometric tolerance frame: variable cells, e.g. ["⊕","Ø0.5Ⓜ","A","BⓂ","CⓂ"]
+        h = 5.0; cx = x
+        for c in cells:
+            w = max(5.0, 2.2 + len(str(c)) * 1.7)
             rect(cx, y, w, h, "tb"); text(cx + w / 2, y + 1.4, c, "dimt"); cx += w
+        return cx
     def datum_flag(x, y, letter):
         el.append(f'<polygon points="{x:.2f},{Y(y):.2f} {x-2.2:.2f},{Y(y)-3.2:.2f} {x+2.2:.2f},{Y(y)-3.2:.2f}" class="arr"/>')
         rect(x - 2.6, y - 8.4, 5.2, 5.2, "tb"); text(x, y - 6.8, letter, "dimt")
 
-    # overall dims
+    # overall dims (toleranced)
     fx, fy = pos["front"]
-    hdim(fx, fx + F["w"], fy, 11, f"{F['w']:.1f}")
-    vdim(fy, fy + F["h"], fx, 11, f"{F['h']:.1f}")
+    hdim(fx, fx + F["w"], fy, 11, f"{F['w']:.1f}±{TOL}")
+    vdim(fy, fy + F["h"], fx, 11, f"{F['h']:.1f}±{TOL}")
     if "top" in views:
         tx, ty = pos["top"]
-        vdim(ty, ty + views["top"]["h"], tx, 11, f"{views['top']['h']:.1f}")
+        vdim(ty, ty + views["top"]["h"], tx, 11, f"{views['top']['h']:.1f}±{TOL}")
 
     # --- hole analysis PER ortho view (each view dims its own features) ---
     primary = max(views.items(), key=lambda kv: len(kv[1]["circ"]))[0]
@@ -271,7 +290,7 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG", secti
                 line(ox + cx - r, oy + cy, ox + cx + r, oy + cy, "dim")
                 text(ox + cx, oy + cy + 2, f"Ø{d:.1f} H7", "dimt")   # bore fit
             else:
-                txt = f"{len(g)} X Ø{d:.1f} THRU" if len(g) > 1 else f"Ø{d:.1f} THRU"
+                txt = f"{len(g)} X Ø{d:.1f}±{TOL}" if len(g) > 1 else f"Ø{d:.1f}±{TOL}"
                 leader(ox + cx + r * 0.7, oy + cy + r * 0.7, ox + cx + r * 0.7 + 12, lead_y, txt)
                 lead_y += 6
         # locating dims (pitch + edge distance) on the primary holed view only
@@ -279,21 +298,39 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG", secti
             xs = sorted({round(cx, 1) for (cx, cy, r) in circ})
             ys = sorted({round(cy, 1) for (cx, cy, r) in circ})
             if len(xs) >= 2:
-                hdim(ox + xs[0], ox + xs[-1], oy + vd["h"], 8, f"{xs[-1]-xs[0]:.1f}", up=True)
-                hdim(ox, ox + xs[0], oy + vd["h"], 16, f"{xs[0]:.1f}", up=True)
+                hdim(ox + xs[0], ox + xs[-1], oy + vd["h"], 8, f"{xs[-1]-xs[0]:.1f}±{TOL}", up=True)
+                hdim(ox, ox + xs[0], oy + vd["h"], 16, f"{xs[0]:.1f}±{TOL}", up=True)
             if len(ys) >= 2:
-                vdim(oy + ys[0], oy + ys[-1], ox + vd["w"], 8, f"{ys[-1]-ys[0]:.1f}", right=True)
+                vdim(oy + ys[0], oy + ys[-1], ox + vd["w"], 8, f"{ys[-1]-ys[0]:.1f}±{TOL}", right=True)
+
+    # --- radius callouts (corner fillets) per ortho view ---
+    for name in ("front", "top", "right"):
+        vd = views.get(name)
+        if not vd or not vd.get("arcs"):
+            continue
+        ox, oy = pos[name]
+        rg = {}
+        for (cx, cy, r) in vd["arcs"]:
+            rg.setdefault(round(r, 1), []).append((cx, cy, r))
+        ly = oy - 8
+        for rr, g in sorted(rg.items(), reverse=True):
+            (cx, cy, r) = g[0]
+            txt = f"{len(g)} X R{rr:.1f}±{TOL}" if len(g) > 1 else f"R{rr:.1f}±{TOL}"
+            leader(ox + cx, oy + cy, ox - 10, ly, txt, anchor="end")
+            ly -= 6
     circ = views[primary]["circ"]
     ox, oy = pos[primary]
 
-    # --- GD&T + datum (sensible bracket defaults) ---
-    datum_flag(fx + 3, fy, "A")
-    if "right" in views:
-        rx, ry = pos["right"]
-        gdt(rx + views["right"]["w"] + 4, ry + views["right"]["h"] - 6, "⊥", "0.2", "A")
-    # position tolerance on the hole pattern
-    if circ and len(circ) >= 2:
-        gdt(ox, oy - 12, "⌖", "Ø0.2", "A")
+    # --- GD&T: datums A/B/C + feature control frames (with MMC modifiers) ---
+    datum_flag(fx + F["w"] * 0.5, fy, "A")              # primary: base
+    datum_flag(fx, fy + F["h"] * 0.5, "B")             # secondary: left
+    datum_flag(fx + F["w"], fy + F["h"] * 0.5, "C")    # tertiary: right
+    gx = fx + F["w"] + 6                                # free column in the gap
+    gdt(gx, fy + F["h"] - 5, ["⊥", "0.1Ⓜ", "A", "B"])           # perpendicularity
+    gdt(gx, fy + F["h"] - 13, ["∥", "0.2Ⓜ", "A", "B"])          # parallelism
+    gdt(fx, fy - 20, ["▱", "0.05", "A"])                        # flatness of base
+    if circ and len(circ) >= 2:                                  # true position on holes
+        gdt(ox, oy - 13, ["⊕", "Ø0.5Ⓜ", "A", "BⓂ", "CⓂ"])
 
     # --- title block (bottom-right) ---
     TBW, TBH = 150.0, STRIP - 10
@@ -386,5 +423,6 @@ def summary_line(info):
     if info.get("error"):
         return info["error"]
     b_ = info["bbox_mm"]
-    return (f"SolidWorks-style drawing ({', '.join(info['views'])} views, {b_[0]}x{b_[1]}x{b_[2]}mm): "
-            "hole callouts, bore H7 fit, GD&T datum, title block + ISO 2768-m notes; SVG + DXF.")
+    return (f"Full GD&T drawing ({', '.join(info['views'])} views, {b_[0]}x{b_[1]}x{b_[2]}mm): "
+            "±-toleranced dims, Ø/R callouts, bore H7, datums A/B/C, position/perpendicularity/"
+            "parallelism/flatness frames with MMC, title block + ISO 2768-m notes; SVG + DXF.")
