@@ -448,6 +448,9 @@ async def analyze_document(sid, data):
         await sio.emit('document_analysis', {'name': name, 'summary': summary})
         if audio_loop:
             await audio_loop.ingest_document(summary, name)
+            # Stash image uploads so image_to_cad (cad3dify) can convert a 2D drawing -> 3D.
+            if mime.startswith("image") and getattr(audio_loop, "__dict__", None) is not None:
+                audio_loop._last_uploaded_image = {"data": raw, "mime": mime, "name": name}
     except Exception as e:
         import traceback
         print(f"[analyze_document] error: {e}", flush=True)

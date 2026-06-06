@@ -256,6 +256,17 @@ generate_lattice_tool = {
         "wall_level": {"type": "NUMBER", "description": "Density knob 0.1 (airy) to 0.8 (dense), default 0.3."},
         "pattern": {"type": "STRING", "description": "'gyroid' (default, self-supporting) or 'schwarz' (stiffer, larger pores)."}}}
 }
+image_to_cad_tool = {
+    "name": "image_to_cad",
+    "description": "Convert a 2D CAD DRAWING/blueprint image into a 3D CAD model (cad3dify-style). Reads the orthographic views and dimensions on the drawing and reconstructs the parametric solid (STEP/STL). Uses the most recently UPLOADED image if there is one, otherwise the live camera. Use when the user wants to turn a 2D drawing/sketch/blueprint into a 3D model.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "notes": {"type": "STRING", "description": "Optional hints (what the drawing shows, units, missing dimensions)."}}}
+}
+make_drawing_tool = {
+    "name": "make_drawing",
+    "description": "Produce a 2D TECHNICAL DRAWING (engineering blueprint) of the current/last CAD model: front, top, right orthographic views + isometric, with hidden-line removal, exported to DXF (opens in LibreCAD/Fusion, ready for laser cutting) and SVG (preview/print). Use when the user wants a drawing, blueprint, 2D views, dimensions sheet, or a DXF for laser/CNC.",
+    "parameters": {"type": "OBJECT", "properties": {}}
+}
 reverse_engineer_tool = {
     "name": "reverse_engineer_part",
     "description": "Mechanical REVERSE ENGINEERING: look at the physical part the user is holding up to the camera and reconstruct it into an editable parametric CAD model (STEP/STL). Use when the user wants to scan/copy/reverse-engineer/recreate/digitize a real existing part. Tip: a visible scale reference (ruler, caliper, coin, known bolt) improves dimensional accuracy.",
@@ -270,7 +281,7 @@ source_part_tool = {
         "download": {"type": "BOOLEAN", "description": "If true, download the top match's STEP file into the current project."}}, "required": ["query"]}
 }
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool] + tools_list[0]['function_declarations'][1:]}]
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool, make_drawing_tool, image_to_cad_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -300,6 +311,10 @@ config = types.LiveConnectConfig(
         "REVERSE ENGINEERING: when the user holds a real physical part to the camera and wants to "
         "scan/copy/recreate/digitize it, use reverse_engineer_part to rebuild it as an editable "
         "parametric CAD model — remind them a visible ruler/caliper/coin improves dimensional accuracy. "
+        "2D DRAWINGS: when the user wants a technical drawing, blueprint, 2D views, or a DXF for "
+        "laser/CNC of the current part, use make_drawing (front/top/right + isometric, DXF + SVG). "
+        "2D->3D: when the user uploads or shows a 2D CAD drawing/blueprint and wants it as a 3D model, "
+        "use image_to_cad to reconstruct the solid from the views and dimensions. "
         "GENERATIVE DESIGN: for lightweighting, breathability, or energy absorption, use "
         "generate_lattice to produce a self-supporting TPMS (gyroid/schwarz) infill block. "
         "PARTS SOURCING: before designing around standard hardware (bearings, screws, motors, "
@@ -864,6 +879,8 @@ class AudioLoop:
 
             # STEP-first multi-format export summary (text-to-cad inspired).
             exports = cad_data.get("exports") or {}
+            # Remember the editable STEP master so make_drawing can use it later.
+            self._last_step_path = exports.get("step") or getattr(self, "_last_step_path", None)
             export_summary = ""
             if exports:
                 step_path = exports.get("step")
@@ -924,6 +941,92 @@ class AudioLoop:
             img_b64, notes=notes, media_type="image/jpeg", output_dir=cad_output_dir)
         await self._finalize_cad_result(cad_data, f"Reverse-engineered part: {notes or 'from photo'}",
                                         kind="Reverse engineering")
+
+    async def handle_drawing_request(self):
+        """Produce a 2D technical drawing (DXF + SVG) of the last CAD model's STEP."""
+        step_path = getattr(self, "_last_step_path", None)
+        print(f"[ADA DEBUG] [DRAWING] make_drawing from STEP: {step_path}")
+        if not step_path or not os.path.exists(step_path):
+            try:
+                await self.session.send(input="System Notification: No model available to draw yet. "
+                                        "Tell the user to design or reverse-engineer a part first.",
+                                        end_of_turn=True)
+            except Exception:
+                pass
+            return
+
+        cad_dir = str(self.project_manager.get_current_project_path() / "cad")
+        out_base = os.path.join(cad_dir, os.path.splitext(os.path.basename(step_path))[0] + "_drawing")
+
+        def _gen():
+            import drawing
+            return drawing.make_drawing(step_path, out_base)
+
+        try:
+            info = await asyncio.to_thread(_gen)
+        except Exception as e:
+            print(f"[ADA DEBUG] [ERR] Drawing failed: {e}")
+            info = {"error": str(e)}
+
+        if info.get("error"):
+            try:
+                await self.session.send(input=f"System Notification: Drawing failed: {info['error']}", end_of_turn=True)
+            except Exception:
+                pass
+            return
+
+        from drawing import summary_line as _draw_summary
+        for key in ("dxf", "svg"):
+            p = info.get(key)
+            if p:
+                try:
+                    self.project_manager.save_cad_artifact(p, f"2D drawing ({key.upper()})")
+                except Exception as e:
+                    print(f"[ADA DEBUG] [ERR] save drawing {key}: {e}")
+        try:
+            await self.session.send(
+                input=("System Notification: 2D technical drawing complete and saved to the project. "
+                       f"{_draw_summary(info)} Tell the user the DXF opens in LibreCAD/Fusion and is "
+                       "ready for laser cutting, and the SVG is a quick preview."),
+                end_of_turn=True)
+        except Exception as e:
+            print(f"[ADA DEBUG] [ERR] Drawing notify failed: {e}")
+
+    async def handle_image_to_cad(self, notes=""):
+        """cad3dify-style: turn a 2D CAD drawing image into a 3D model. Prefers the
+        most recently uploaded image; falls back to the live camera frame."""
+        up = getattr(self, "_last_uploaded_image", None)
+        if up and up.get("data"):
+            img_b64, media = up["data"], up.get("mime", "image/png")
+            src = f"uploaded drawing '{up.get('name', '')}'"
+        elif self._latest_image_payload:
+            img_b64, media = self._latest_image_payload.get("data", ""), "image/jpeg"
+            src = "camera"
+        else:
+            try:
+                await self.session.send(input="System Notification: No drawing available. Tell the user to "
+                                        "upload a 2D CAD drawing (document button) or show one to the camera.",
+                                        end_of_turn=True)
+            except Exception:
+                pass
+            return
+        print(f"[ADA DEBUG] [IMG2CAD] Converting 2D drawing -> 3D from {src}")
+        if self.on_cad_status:
+            self.on_cad_status("generating")
+
+        if self.project_manager.current_project == "temp":
+            import datetime
+            new_project_name = f"Project_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            if self.project_manager.create_project(new_project_name)[0]:
+                self.project_manager.switch_project(new_project_name)
+                if self.on_project_update:
+                    self.on_project_update(new_project_name)
+
+        cad_output_dir = str(self.project_manager.get_current_project_path() / "cad")
+        cad_data = await self.cad_agent.reverse_engineer_prototype(
+            img_b64, notes=notes, media_type=media, output_dir=cad_output_dir, mode="drawing")
+        await self._finalize_cad_result(cad_data, f"2D->3D from drawing: {notes or src}",
+                                        kind="2D-to-3D conversion")
 
     async def handle_lattice_request(self, params):
         """Generative/additive: build a TPMS lattice (gyroid/schwarz) and treat the
@@ -1206,7 +1309,7 @@ class AudioLoop:
                         print("The tool was called")
                         function_responses = []
                         for fc in response.tool_call.function_calls:
-                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent", "source_part", "generate_lattice", "reverse_engineer_part"]:
+                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent", "source_part", "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad"]:
                                 prompt = fc.args.get("prompt", "") # Prompt is not present for all tools
 
                                 # Safety: ALWAYS confirm destructive/system actions, regardless of
@@ -1214,7 +1317,7 @@ class AudioLoop:
                                 _DANGEROUS = {"run_command", "launch_app", "open_path", "write_file"}
                                 _READONLY = {"analyze_screen", "remember", "look_at_camera",
                                              "save_skill", "schedule_task", "spawn_subagent", "source_part",
-                                             "generate_lattice", "reverse_engineer_part"}
+                                             "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad"}
                                 if fc.name in _DANGEROUS:
                                     confirmation_required = True
                                 elif fc.name in _READONLY:
@@ -1298,6 +1401,21 @@ class AudioLoop:
                                     function_responses.append(types.FunctionResponse(
                                         id=fc.id, name=fc.name,
                                         response={"result": "Reverse-engineering the part from the camera now — do not reply to this message."}))
+
+                                elif fc.name == "make_drawing":
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'make_drawing'")
+                                    asyncio.create_task(self.handle_drawing_request())
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name,
+                                        response={"result": "Producing the 2D technical drawing now — do not reply to this message."}))
+
+                                elif fc.name == "image_to_cad":
+                                    notes = fc.args.get("notes", "")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'image_to_cad' notes='{notes}'")
+                                    asyncio.create_task(self.handle_image_to_cad(notes))
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name,
+                                        response={"result": "Converting the 2D drawing into a 3D model now — do not reply to this message."}))
 
                                 elif fc.name == "run_web_agent":
                                     print(f"[ADA DEBUG] [TOOL] Tool Call: 'run_web_agent' with prompt='{prompt}'")
