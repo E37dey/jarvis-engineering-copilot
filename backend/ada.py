@@ -912,6 +912,7 @@ class AudioLoop:
             self._last_step_path = exports.get("step") or getattr(self, "_last_step_path", None)
             self._last_model_path = cad_data.get("file_path") or getattr(self, "_last_model_path", None)
             self._last_exports = exports or ({"stl": cad_data.get("file_path")} if cad_data.get("file_path") else getattr(self, "_last_exports", {}))
+            self._last_part_label = label
             export_summary = ""
             if exports:
                 step_path = exports.get("step")
@@ -989,9 +990,12 @@ class AudioLoop:
         cad_dir = str(self.project_manager.get_current_project_path() / "cad")
         out_base = os.path.join(cad_dir, os.path.splitext(os.path.basename(step_path))[0] + "_drawing")
 
+        part_name = (getattr(self, "_last_part_label", None) or "PART")[:24]
+        material = self.memory.get_material().upper() if getattr(self, "memory", None) else "PETG"
+
         def _gen():
             import drawing
-            return drawing.make_drawing(step_path, out_base)
+            return drawing.make_drawing(step_path, out_base, part_name=part_name, material=material)
 
         try:
             info = await asyncio.to_thread(_gen)
