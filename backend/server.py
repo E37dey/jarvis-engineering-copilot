@@ -458,6 +458,28 @@ async def analyze_document(sid, data):
         await sio.emit('document_status', {'status': 'error'})
 
 @sio.event
+async def download_cad(sid, data):
+    """Send the bytes of the current model in the requested format (stl/step/3mf/glb)
+    so the frontend can save it. Reads from the last generated exports."""
+    global audio_loop
+    import base64
+    fmt = ((data or {}).get("format", "stl") or "stl").lower()
+    try:
+        exports = getattr(audio_loop, "_last_exports", {}) or {}
+        path = exports.get(fmt)
+        if not path and fmt == "stl":
+            path = getattr(audio_loop, "_last_model_path", None)
+        if not path or not os.path.exists(path):
+            await sio.emit("cad_download", {"format": fmt, "error": "File not available"})
+            return
+        with open(path, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("utf-8")
+        await sio.emit("cad_download", {"format": fmt, "name": os.path.basename(path), "data": b64})
+    except Exception as e:
+        print(f"[download_cad] error: {e}", flush=True)
+        await sio.emit("cad_download", {"format": fmt, "error": str(e)})
+
+@sio.event
 async def get_security_log(sid):
     """Return JARVIS's security audit log (sensitive actions + blocked attempts)."""
     try:

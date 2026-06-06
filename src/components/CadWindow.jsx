@@ -5,23 +5,22 @@ import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader';
 import { Printer } from 'lucide-react';
 
-// Holographic part: brushed-metal body + glowing cyan wireframe edges.
-const GeometryModel = ({ geometry }) => {
+// Holographic part: solid cyan-metal body + (for simple parts) glowing edges.
+// Edges are skipped on high-poly meshes (lattice / topology-optimized) where they
+// turn into an unreadable wireframe mess.
+const GeometryModel = ({ geometry, showEdges }) => {
     return (
-        <Float speed={1.5} rotationIntensity={0.15} floatIntensity={0.25}>
-            <mesh geometry={geometry} castShadow receiveShadow>
-                <meshStandardMaterial
-                    color="#7fdfff"
-                    roughness={0.25}
-                    metalness={0.85}
-                    emissive="#0a3a4a"
-                    emissiveIntensity={0.5}
-                    envMapIntensity={1.2}
-                />
-                {/* glowing edge lines — the "techy" hologram outline */}
-                <Edges threshold={20} scale={1.001} color="#22d3ee" />
-            </mesh>
-        </Float>
+        <mesh geometry={geometry} castShadow receiveShadow>
+            <meshStandardMaterial
+                color="#5ec8e8"
+                roughness={0.4}
+                metalness={0.6}
+                emissive="#0a2e3a"
+                emissiveIntensity={0.35}
+                flatShading={false}
+            />
+            {showEdges && <Edges threshold={35} scale={1.001} color="#22d3ee" />}
+        </mesh>
     );
 };
 
@@ -44,6 +43,8 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
     const [isIterating, setIsIterating] = useState(false);
     const [prompt, setPrompt] = useState("");
     const [isSending, setIsSending] = useState(false);
+    const [autoRotate, setAutoRotate] = useState(false);
+    const [downloading, setDownloading] = useState("");
     const thoughtsEndRef = useRef(null);
 
     // Debug log
@@ -73,13 +74,73 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
             // Parse directly using THREE.STLLoader
             const loader = new STLLoader();
             const geom = loader.parse(byteArray.buffer);
-            geom.center(); // Optional: Center the geometry
+            geom.center();
+            geom.computeVertexNormals();   // smooth shading (STL facets otherwise look harsh)
+
+            // Normalize size so any part (5mm or 500mm) fits the view consistently.
+            geom.computeBoundingBox();
+            const size = new THREE.Vector3();
+            geom.boundingBox.getSize(size);
+            const maxDim = Math.max(size.x, size.y, size.z) || 1;
+            const scale = 4 / maxDim;
+            geom.scale(scale, scale, scale);
+
+            const triangles = (geom.attributes.position?.count || 0) / 3;
+            geom.userData.triangles = triangles;
             return geom;
         } catch (e) {
             console.error("Failed to decode/parse STL:", e);
             return null;
         }
     }, [data]);
+
+    // Edges only help on simple parts; on dense meshes they become noise.
+    const showEdges = useMemo(() => (geometry?.userData?.triangles || 0) < 4000, [geometry]);
+
+    // Downloadable formats: STL always (client-side) + any exported by the backend.
+    const formats = useMemo(() => {
+        const set = ['stl'];
+        if (data?.exports) for (const f of Object.keys(data.exports)) if (!set.includes(f)) set.push(f);
+        return set;
+    }, [data]);
+
+    // --- downloads -------------------------------------------------------
+    const saveBlob = (bytes, name, mime) => {
+        const blob = new Blob([bytes], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = name; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    const downloadSTLClient = () => {
+        if (!data?.data) return;
+        const bin = atob(data.data);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        saveBlob(arr, 'model.stl', 'model/stl');
+    };
+    const requestDownload = (fmt) => {
+        if (fmt === 'stl') return downloadSTLClient();
+        if (!socket) return;
+        setDownloading(fmt);
+        socket.emit('download_cad', { format: fmt });
+    };
+    useEffect(() => {
+        if (!socket) return;
+        const onFile = (payload) => {
+            setDownloading("");
+            if (!payload || payload.error || !payload.data) {
+                console.warn('cad_download:', payload?.error || 'no data');
+                return;
+            }
+            const bin = atob(payload.data);
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            saveBlob(arr, payload.name || `model.${payload.format}`, 'application/octet-stream');
+        };
+        socket.on('cad_download', onFile);
+        return () => socket.off('cad_download', onFile);
+    }, [socket]);
 
     const handleGenerate = () => {
         if (!prompt.trim()) return;
@@ -205,7 +266,7 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
                 ) : (
                     geometry && (
                         <Center top>
-                            <GeometryModel geometry={geometry} />
+                            <GeometryModel geometry={geometry} showEdges={showEdges} />
                         </Center>
                     )
                 )}
@@ -229,7 +290,16 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
                     </>
                 )}
 
-                <OrbitControls autoRotate={!isIterating} autoRotateSpeed={1} makeDefault />
+                <OrbitControls
+                    makeDefault
+                    enableDamping
+                    dampingFactor={0.08}
+                    enablePan
+                    autoRotate={autoRotate && !isIterating}
+                    autoRotateSpeed={1.2}
+                    minDistance={2}
+                    maxDistance={40}
+                />
             </Canvas>
 
             {/* Streaming Thoughts Panel */}
@@ -258,8 +328,34 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
                 </div>
             )}
 
+            {/* Download + view toolbar (visible whenever a model is shown) */}
+            {geometry && data?.format !== 'loading' && !isIterating && (
+                <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 bg-black/55 backdrop-blur-md border border-cyan-500/25 rounded-full px-2 py-1 pointer-events-auto">
+                    <span className="text-[9px] text-cyan-500/60 font-mono tracking-widest pl-1 pr-0.5">SAVE</span>
+                    {formats.map((f) => (
+                        <button
+                            key={f}
+                            onClick={() => requestDownload(f)}
+                            disabled={downloading === f}
+                            title={`Download ${f.toUpperCase()}`}
+                            className="text-[10px] font-mono tracking-wider px-2 py-0.5 rounded-full border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20 hover:border-cyan-400 transition-colors disabled:opacity-40"
+                        >
+                            {downloading === f ? '…' : f.toUpperCase()}
+                        </button>
+                    ))}
+                    <span className="w-px h-3 bg-cyan-500/20 mx-0.5" />
+                    <button
+                        onClick={() => setAutoRotate((v) => !v)}
+                        title="Toggle auto-rotate"
+                        className={`text-[10px] font-mono tracking-wider px-2 py-0.5 rounded-full border transition-colors ${autoRotate ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200' : 'border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20'}`}
+                    >
+                        ↻ SPIN
+                    </button>
+                </div>
+            )}
+
             <div className="absolute bottom-2 left-2 text-[10px] text-cyan-500/50 font-mono tracking-widest pointer-events-none">
-                CAD_ENGINE_V2: {data?.format?.toUpperCase() || "READY"}
+                {geometry ? `${Math.round(geometry.userData?.triangles || 0).toLocaleString()} tris` : (data?.format?.toUpperCase() || "READY")}
             </div>
         </div>
     );

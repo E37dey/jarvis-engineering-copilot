@@ -908,9 +908,10 @@ class AudioLoop:
 
             # STEP-first multi-format export summary (text-to-cad inspired).
             exports = cad_data.get("exports") or {}
-            # Remember the editable STEP master + STL so drawing/FreeCAD tools can use them.
+            # Remember the editable STEP master + STL so drawing/FreeCAD/download tools can use them.
             self._last_step_path = exports.get("step") or getattr(self, "_last_step_path", None)
             self._last_model_path = cad_data.get("file_path") or getattr(self, "_last_model_path", None)
+            self._last_exports = exports or ({"stl": cad_data.get("file_path")} if cad_data.get("file_path") else getattr(self, "_last_exports", {}))
             export_summary = ""
             if exports:
                 step_path = exports.get("step")
@@ -1155,6 +1156,8 @@ class AudioLoop:
                         "file_path": out_stl}
         if self.on_cad_data:
             self.on_cad_data(cad_data)
+        self._last_model_path = out_stl
+        self._last_exports = {"stl": out_stl}
         self.project_manager.save_cad_artifact(out_stl, f"Lattice: {info.get('pattern')}")
         if getattr(self, "memory", None):
             self.memory.log_part(f"{info.get('pattern')} lattice")
@@ -1239,6 +1242,8 @@ class AudioLoop:
             cad_data = {"format": "stl", "data": _b64.b64encode(f.read()).decode("utf-8"), "file_path": out_stl}
         if self.on_cad_data:
             self.on_cad_data(cad_data)
+        self._last_model_path = out_stl
+        self._last_exports = {"stl": out_stl}
         self.project_manager.save_cad_artifact(out_stl, "Generative design")
         if getattr(self, "memory", None):
             self.memory.log_part("generative design (topology optimized)")
