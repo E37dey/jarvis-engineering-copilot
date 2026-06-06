@@ -1,15 +1,27 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { Canvas, useLoader, useFrame } from '@react-three/fiber';
-import { OrbitControls, Center, Stage } from '@react-three/drei';
+import { OrbitControls, Center, Stage, Grid, Edges, Float, ContactShadows } from '@react-three/drei';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader';
 import { Printer } from 'lucide-react';
 
+// Holographic part: brushed-metal body + glowing cyan wireframe edges.
 const GeometryModel = ({ geometry }) => {
     return (
-        <mesh geometry={geometry} castShadow receiveShadow>
-            <meshStandardMaterial color="#06b6d4" roughness={0.3} metalness={0.8} />
-        </mesh>
+        <Float speed={1.5} rotationIntensity={0.15} floatIntensity={0.25}>
+            <mesh geometry={geometry} castShadow receiveShadow>
+                <meshStandardMaterial
+                    color="#7fdfff"
+                    roughness={0.25}
+                    metalness={0.85}
+                    emissive="#0a3a4a"
+                    emissiveIntensity={0.5}
+                    envMapIntensity={1.2}
+                />
+                {/* glowing edge lines — the "techy" hologram outline */}
+                <Edges threshold={20} scale={1.001} color="#22d3ee" />
+            </mesh>
+        </Float>
     );
 };
 
@@ -178,20 +190,44 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
                 </div>
             )}
 
-            <Canvas shadows camera={{ position: [4, 4, 4], fov: 45 }}>
-                <color attach="background" args={['#101010']} />
+            <Canvas shadows camera={{ position: [5, 4, 6], fov: 42 }}>
+                <color attach="background" args={['#03070b']} />
+                <fog attach="fog" args={['#03070b', 12, 30]} />
 
-                <Stage environment="city" intensity={0.5}>
-                    {data?.format === 'loading' ? (
-                        <LoadingCube />
-                    ) : (
-                        geometry && (
-                            <Center>
-                                <GeometryModel geometry={geometry} />
-                            </Center>
-                        )
-                    )}
-                </Stage>
+                {/* Lighting — cyan key + warm rim for a holo-tech look */}
+                <ambientLight intensity={0.35} />
+                <directionalLight position={[6, 10, 6]} intensity={1.1} color="#bfefff" castShadow />
+                <directionalLight position={[-6, 3, -4]} intensity={0.5} color="#f5c451" />
+                <pointLight position={[0, 6, 0]} intensity={0.6} color="#22d3ee" />
+
+                {data?.format === 'loading' ? (
+                    <LoadingCube />
+                ) : (
+                    geometry && (
+                        <Center top>
+                            <GeometryModel geometry={geometry} />
+                        </Center>
+                    )
+                )}
+
+                {/* Holographic platform */}
+                {geometry && data?.format !== 'loading' && (
+                    <>
+                        <Grid
+                            position={[0, -0.01, 0]}
+                            args={[40, 40]}
+                            cellSize={1}
+                            cellColor="#0e4a5a"
+                            sectionSize={5}
+                            sectionColor="#22d3ee"
+                            fadeDistance={26}
+                            fadeStrength={2}
+                            infiniteGrid
+                            followCamera={false}
+                        />
+                        <ContactShadows position={[0, 0, 0]} opacity={0.45} scale={20} blur={2.2} far={12} color="#22d3ee" />
+                    </>
+                )}
 
                 <OrbitControls autoRotate={!isIterating} autoRotateSpeed={1} makeDefault />
             </Canvas>

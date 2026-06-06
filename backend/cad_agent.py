@@ -92,6 +92,15 @@ ROBUSTNESS
 - fillet/chamfer crash if radius/length is too large — keep 0.5-2 mm unless sure.
 - Produce ONE solid in result_part. Never leave it undefined.
 
+QUALITY / FINISH (make parts look professionally engineered)
+- Don't ship a bare primitive. Add the functional detail the object needs:
+  holes, slots, ribs, gussets, lips, fillets, mounting bosses, ergonomic curves.
+- Fillet outer edges (0.5-2mm) and add gussets/fillets at load-bearing junctions.
+- Use realistic proportions; respect any stated material/printer constraints.
+- Wrap fillet/chamfer in try/except so a finishing op never aborts the whole part:
+    try: fillet(part.edges().filter_by(Axis.Z), radius=1)
+    except Exception: pass
+
 EXAMPLE 1 - hex nut (M10):
 from build123d import *
 with BuildPart() as part:
@@ -144,7 +153,16 @@ export_stl(result_part, 'output.stl')
             script_path = os.path.join(work_dir, "current_design.py")
 
             max_retries = 3
-            current_prompt = f"You are a build123d expert. Write a generic python script to create a 3D model of: {prompt}. Ensure you export to 'output.stl'. Unscaled."
+            current_prompt = (
+                f"Design a refined, production-quality 3D model of: {prompt}.\n"
+                "Make it look professionally engineered, not a crude primitive:\n"
+                "- Use realistic, well-proportioned dimensions in mm.\n"
+                "- Add the functional detail the object actually needs (holes, slots, ribs, "
+                "gussets, lips, mounting features, rounded ergonomic forms) — not just a plain block.\n"
+                "- Apply small fillets (0.5-2mm) to outer edges and chamfers where appropriate for a finished look.\n"
+                "- Add fillets/gussets at load-bearing junctions for strength.\n"
+                "Export to 'output.stl'."
+            )
             
             for attempt in range(max_retries):
                 print(f"[CadAgent DEBUG] Attempt {attempt + 1}/{max_retries}")
