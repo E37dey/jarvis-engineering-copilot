@@ -30,6 +30,8 @@ class SystemAgent:
     def __init__(self):
         self.client = anthropic.AsyncAnthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
         self.vision_model = os.getenv("CLAUDE_VISION_MODEL", "claude-opus-4-8")
+        # Fast model for quick lookups (camera "what is this?", screen) — low latency.
+        self.fast_vision_model = os.getenv("CLAUDE_FAST_VISION_MODEL", "claude-haiku-4-5")
 
     # ---- Desktop control -------------------------------------------------
     async def launch_app(self, name: str) -> str:
@@ -139,9 +141,9 @@ class SystemAgent:
                                      "and concise. If it's a mechanical part, fastener, tool, or "
                                      "material, name it and note key details (size, type, condition).")
             resp = await self.client.messages.create(
-                model=self.vision_model, max_tokens=600,
+                model=self.fast_vision_model, max_tokens=400,
                 system=("You are JARVIS. The user is showing you something through their webcam. "
-                        "Identify it specifically and concisely; address them as 'Sir'."),
+                        "Identify it specifically and concisely (1-2 sentences); address them as 'Sir'."),
                 messages=[{"role": "user", "content": [
                     {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}},
                     {"type": "text", "text": q}]}],
@@ -156,8 +158,8 @@ class SystemAgent:
             b64 = base64.standard_b64encode(img_bytes).decode("utf-8")
             q = question.strip() or "Describe what is on my screen and anything notable."
             resp = await self.client.messages.create(
-                model=self.vision_model,
-                max_tokens=1000,
+                model=self.fast_vision_model,
+                max_tokens=800,
                 system=("You are JARVIS. The user shares a screenshot of their screen. "
                         "Answer concisely and helpfully as JARVIS would (address them as 'Sir'). "
                         "If you see an error, IDE, CAD app, or video editor, give specific, useful guidance."),
