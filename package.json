@@ -4,9 +4,9 @@
   "description": "A.D.A V2 - AI Assistant",
   "main": "electron/main.js",
   "scripts": {
-    "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && npx electron .\"",
+    "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && node scripts/launch-electron.js\"",
     "build": "vite build",
-    "start": "npx electron ."
+    "start": "node scripts/launch-electron.js"
   },
   "keywords": [],
   "author": "",
