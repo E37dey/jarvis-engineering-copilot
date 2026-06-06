@@ -52,7 +52,7 @@ function fmtUptime(sec) {
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function JarvisTelemetry({ fps = 0, status = '', isConnected = false, isMuted = true, printerCount = 0 }) {
+function JarvisTelemetry({ fps = 0, status = '', isConnected = false, isMuted = true, isTalking = false, printerCount = 0 }) {
     const [cpu, setCpu] = useState(0);
     const [mem, setMem] = useState(0);
     const [memUsedGb, setMemUsedGb] = useState(0);
@@ -106,7 +106,7 @@ function JarvisTelemetry({ fps = 0, status = '', isConnected = false, isMuted = 
             <div className="fixed right-4 top-1/2 -translate-y-1/2 z-[6] pointer-events-none w-[150px] holo-panel hud-corner rounded-lg px-3 py-2">
                 <div className="font-data text-[9px] text-cyan-500/60 tracking-[0.25em] mb-1.5">SYSTEM STATUS</div>
                 <Readout label="NET" value={net} glow={net === 'LIVE LINK'} />
-                <Readout label="MIC" value={isMuted ? 'MUTED' : 'OPEN'} />
+                <Readout label="MIC" value={isTalking ? 'TALKING' : 'PTT READY'} glow={isTalking} />
                 <Readout label="FPS" value={fps || '--'} />
                 <Readout label="PRINTERS" value={printerCount} />
                 <Readout label="SYS UP" value={fmtUptime(uptime)} />

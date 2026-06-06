@@ -398,6 +398,23 @@ async def resume_audio(sid):
         await sio.emit('status', {'msg': 'Audio Resumed'})
 
 @sio.event
+async def ptt_start(sid):
+    """Push-to-talk pressed: stop any JARVIS speech (barge-in) and open the mic."""
+    global audio_loop
+    if audio_loop:
+        audio_loop.clear_audio_queue()   # stop JARVIS + reopen mic (resets half-duplex)
+        audio_loop.set_paused(False)
+        print("[PTT] Mic OPEN")
+
+@sio.event
+async def ptt_stop(sid):
+    """Push-to-talk released: close the mic so Gemini ends the turn and replies."""
+    global audio_loop
+    if audio_loop:
+        audio_loop.set_paused(True)
+        print("[PTT] Mic CLOSED")
+
+@sio.event
 async def confirm_tool(sid, data):
     # data: { "id": "...", "confirmed": True/False }
     request_id = data.get('id')

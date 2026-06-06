@@ -4,6 +4,9 @@ import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Lightbulb, Printer
 const ToolsModule = ({
     isConnected,
     isMuted,
+    isTalking,
+    onPttStart,
+    onPttStop,
     isVideoOn,
     isHandTrackingEnabled,
     showSettings,
@@ -51,18 +54,26 @@ const ToolsModule = ({
                     <Power size={24} />
                 </button>
 
-                {/* Mute Button */}
+                {/* Push-to-Talk Button — HOLD to talk (mouse or Spacebar) */}
                 <button
-                    onClick={onToggleMute}
+                    onMouseDown={(e) => { e.preventDefault(); onPttStart && onPttStart(); }}
+                    onMouseUp={() => onPttStop && onPttStop()}
+                    onMouseLeave={() => onPttStop && onPttStop()}
+                    onTouchStart={(e) => { e.preventDefault(); onPttStart && onPttStart(); }}
+                    onTouchEnd={() => onPttStop && onPttStop()}
                     disabled={!isConnected}
-                    className={`p-3 rounded-full border-2 transition-all duration-300 ${!isConnected
+                    title="Hold to talk (or hold Spacebar)"
+                    className={`relative p-3 rounded-full border-2 transition-all duration-150 select-none ${!isConnected
                         ? 'border-gray-800 text-gray-800 cursor-not-allowed'
-                        : isMuted
-                            ? 'border-red-500 bg-red-500/10 text-red-500 hover:bg-red-500/20 shadow-[0_0_15px_rgba(239,68,68,0.3)]'
-                            : 'border-cyan-500 bg-cyan-500/10 text-cyan-500 hover:bg-cyan-500/20 shadow-[0_0_15px_rgba(6,182,212,0.3)]'
+                        : isTalking
+                            ? 'border-cyan-300 bg-cyan-400/30 text-cyan-100 scale-110 shadow-[0_0_22px_rgba(34,211,238,0.8)]'
+                            : 'border-cyan-700 text-cyan-500 hover:border-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/10'
                         } `}
                 >
-                    {isMuted ? <MicOff size={24} /> : <Mic size={24} />}
+                    {isTalking ? <Mic size={24} /> : <MicOff size={24} />}
+                    {isTalking && (
+                        <span className="absolute -top-6 left-1/2 -translate-x-1/2 font-data text-[9px] tracking-widest text-cyan-300 whitespace-nowrap">TALKING</span>
+                    )}
                 </button>
 
                 {/* Video Button */}

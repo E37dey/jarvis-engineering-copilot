@@ -51,6 +51,7 @@ function App() {
 
     const [isConnected, setIsConnected] = useState(true); // Power state DEFAULT ON
     const [isMuted, setIsMuted] = useState(true); // Mic state DEFAULT MUTED
+    const [isTalking, setIsTalking] = useState(false); // Push-to-talk active (holding)
     const [isVideoOn, setIsVideoOn] = useState(false); // Video state
     const [messages, setMessages] = useState([]);
     const [inputValue, setInputValue] = useState('');
@@ -1101,6 +1102,48 @@ function App() {
         }
     };
 
+    // --- Push-to-talk: hold to open the mic, release to let JARVIS reply ---
+    const pttStartRef = useRef(false);
+    const pttStart = () => {
+        if (!isConnected || pttStartRef.current) return;
+        pttStartRef.current = true;
+        setIsTalking(true);
+        socket.emit('ptt_start');
+    };
+    const pttStop = () => {
+        if (!pttStartRef.current) return;
+        pttStartRef.current = false;
+        setIsTalking(false);
+        socket.emit('ptt_stop');
+    };
+
+    // Spacebar = push-to-talk (ignored while typing in an input/textarea)
+    useEffect(() => {
+        const isTyping = (e) => {
+            const t = e.target;
+            const tag = t && t.tagName ? t.tagName.toLowerCase() : '';
+            return tag === 'input' || tag === 'textarea' || (t && t.isContentEditable);
+        };
+        const down = (e) => {
+            if (e.code === 'Space' && !e.repeat && !isTyping(e)) {
+                e.preventDefault();
+                pttStart();
+            }
+        };
+        const up = (e) => {
+            if (e.code === 'Space' && !isTyping(e)) {
+                e.preventDefault();
+                pttStop();
+            }
+        };
+        window.addEventListener('keydown', down);
+        window.addEventListener('keyup', up);
+        return () => {
+            window.removeEventListener('keydown', down);
+            window.removeEventListener('keyup', up);
+        };
+    }, [isConnected]);
+
     const handleSend = (e) => {
         if (e.key === 'Enter' && inputValue.trim()) {
             socket.emit('user_input', { text: inputValue });
@@ -1362,6 +1405,7 @@ function App() {
                 status={status}
                 isConnected={isConnected}
                 isMuted={isMuted}
+                isTalking={isTalking}
                 printerCount={printerCount}
             />
 
@@ -1647,6 +1691,9 @@ function App() {
                     <ToolsModule
                         isConnected={isConnected}
                         isMuted={isMuted}
+                        isTalking={isTalking}
+                        onPttStart={pttStart}
+                        onPttStop={pttStop}
                         isVideoOn={isVideoOn}
                         isHandTrackingEnabled={isHandTrackingEnabled}
                         showSettings={showSettings}
