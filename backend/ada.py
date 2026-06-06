@@ -285,6 +285,19 @@ reverse_engineer_tool = {
     "parameters": {"type": "OBJECT", "properties": {
         "notes": {"type": "STRING", "description": "Optional hints about the part: what it is, known dimensions, material, or a visible scale reference."}}}
 }
+generate_design_tool = {
+    "name": "generate_design",
+    "description": "GENERATIVE DESIGN via topology optimization (Fusion-style): given a design box, an anchored face, a load, and a target material fraction, a finite-element optimiser removes material from low-stress regions to produce a lightweight, load-following organic structure (STL). Set lattice_infill=true to fill the optimized envelope with a gyroid lattice. Use for 'optimize / lightweight / generative design / strongest-lightest bracket'.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "size_x": {"type": "NUMBER", "description": "Design box X size in mm (default 120)."},
+        "size_y": {"type": "NUMBER", "description": "Design box Y size in mm (default 60)."},
+        "size_z": {"type": "NUMBER", "description": "Design box Z size in mm (default 30)."},
+        "material_fraction": {"type": "NUMBER", "description": "Fraction of material to keep, 0.15 (very light) to 0.5 (default 0.3)."},
+        "fixed_face": {"type": "STRING", "description": "Anchored face: x0,x1,y0,y1,z0,z1 (default x0)."},
+        "load_face": {"type": "STRING", "description": "Face where the load is applied (default x1)."},
+        "load_direction": {"type": "STRING", "description": "Load direction: -z,+z,-x,+x,-y,+y (default -z)."},
+        "lattice_infill": {"type": "BOOLEAN", "description": "Fill the optimized shape with a gyroid lattice."}}}
+}
 source_part_tool = {
     "name": "source_part",
     "description": "Look up a REAL off-the-shelf component (bearing, fastener/screw, stepper/servo motor, MCU board, linear rail, gear) in the step.parts catalog (12,000+ real STEP models) and optionally download its manufacturer STEP into the project. Use this to design AROUND standard hardware with exact dimensions instead of guessing — e.g. before modelling a bearing seat, source the bearing.",
@@ -293,7 +306,7 @@ source_part_tool = {
         "download": {"type": "BOOLEAN", "description": "If true, download the top match's STEP file into the current project."}}, "required": ["query"]}
 }
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool, make_drawing_tool, image_to_cad_tool, open_in_freecad_tool, freecad_convert_tool] + tools_list[0]['function_declarations'][1:]}]
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool, make_drawing_tool, image_to_cad_tool, open_in_freecad_tool, freecad_convert_tool, generate_design_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -329,8 +342,10 @@ config = types.LiveConnectConfig(
         "use image_to_cad to reconstruct the solid from the views and dimensions. "
         "FREECAD: to hand a model to a full CAD editor for manual work use open_in_freecad; to convert "
         "formats (IGES/BREP/STEP) or turn a scanned STL mesh into a solid STEP use freecad_convert. "
-        "GENERATIVE DESIGN: for lightweighting, breathability, or energy absorption, use "
-        "generate_lattice to produce a self-supporting TPMS (gyroid/schwarz) infill block. "
+        "GENERATIVE DESIGN: use generate_design for topology optimization (define a box, an "
+        "anchored face, a load and a material fraction → an FE optimiser produces the lightest "
+        "load-bearing organic shape; set lattice_infill to fill it with a gyroid). Use generate_lattice "
+        "for a standalone TPMS lattice block (lightweighting, breathability, energy absorption). "
         "PARTS SOURCING: before designing around standard hardware (bearings, screws, motors, "
         "MCU boards, rails), use source_part to look up the REAL component in the step.parts catalog "
         "and get exact dimensions — download its STEP when the design needs to mate to it. "
@@ -1170,6 +1185,89 @@ class AudioLoop:
         except Exception as e:
             print(f"[ADA DEBUG] [ERR] Lattice completion notify failed: {e}")
 
+    async def handle_generative_design(self, params):
+        """Generative design via topology optimization (SIMP FE solve). Treated like
+        a CAD model downstream (display, save, DFM)."""
+        import datetime
+        print(f"[ADA DEBUG] [GENDESIGN] Background task started: {params}")
+        if self.on_cad_status:
+            self.on_cad_status("generating")
+        if self.project_manager.current_project == "temp":
+            new_project_name = f"Project_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            if self.project_manager.create_project(new_project_name)[0]:
+                self.project_manager.switch_project(new_project_name)
+                if self.on_project_update:
+                    self.on_project_update(new_project_name)
+
+        cad_dir = str(self.project_manager.get_current_project_path() / "cad")
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_stl = os.path.join(cad_dir, f"gendesign_{ts}.stl")
+        _DIR = {"-z": (0, 0, -1), "+z": (0, 0, 1), "-x": (-1, 0, 0), "+x": (1, 0, 0),
+                "-y": (0, -1, 0), "+y": (0, 1, 0), "down": (0, 0, -1), "up": (0, 0, 1)}
+
+        def _gen():
+            import topopt
+            return topopt.generate(
+                out_stl,
+                size_mm=(float(params.get("size_x", 120)), float(params.get("size_y", 60)),
+                         float(params.get("size_z", 30))),
+                volfrac=float(params.get("material_fraction", 0.3)),
+                fixed_face=str(params.get("fixed_face", "x0")).lower(),
+                load_face=str(params.get("load_face", "x1")).lower(),
+                load_dir=_DIR.get(str(params.get("load_direction", "-z")).lower(), (0, 0, -1)),
+                lattice_infill=bool(params.get("lattice_infill", False)),
+            )
+
+        try:
+            info = await asyncio.to_thread(_gen)
+        except Exception as e:
+            print(f"[ADA DEBUG] [ERR] Generative design failed: {e}")
+            info = {"error": str(e)}
+
+        if info.get("error") or not os.path.exists(out_stl):
+            if self.on_cad_status:
+                self.on_cad_status("failed")
+            try:
+                await self.session.send(input=f"System Notification: Generative design failed: {info.get('error', 'no output')}",
+                                        end_of_turn=True)
+            except Exception:
+                pass
+            return
+
+        import base64 as _b64
+        with open(out_stl, "rb") as f:
+            cad_data = {"format": "stl", "data": _b64.b64encode(f.read()).decode("utf-8"), "file_path": out_stl}
+        if self.on_cad_data:
+            self.on_cad_data(cad_data)
+        self.project_manager.save_cad_artifact(out_stl, "Generative design")
+        if getattr(self, "memory", None):
+            self.memory.log_part("generative design (topology optimized)")
+
+        from topopt import summary_line as _gd_summary
+        gd_line = _gd_summary(info)
+        dfm_summary = ""
+        try:
+            from print_analysis import analyze_stl, summary_line
+            bed = self.memory.get_bed() if getattr(self, "memory", None) else (220.0, 220.0)
+            material = self.memory.get_material() if getattr(self, "memory", None) else "petg"
+            analysis = analyze_stl(out_stl, bed=bed, material=material)
+            if not analysis.get("error"):
+                if self.on_print_analysis:
+                    self.on_print_analysis(analysis)
+                dfm_summary = summary_line(analysis)
+        except Exception as e:
+            print(f"[ADA DEBUG] [ERR] Gen-design DFM failed: {e}")
+
+        try:
+            await self.session.send(
+                input=("System Notification: Generative design complete and displayed. "
+                       f"Tell the user it's ready. {gd_line} "
+                       "Explain it's topology-optimized — material kept only where the load needs it. "
+                       + (f"\n{dfm_summary}" if dfm_summary else "")),
+                end_of_turn=True)
+        except Exception as e:
+            print(f"[ADA DEBUG] [ERR] Gen-design notify failed: {e}")
+
     async def handle_write_file(self, path, content):
         print(f"[ADA DEBUG] [FS] Writing file: '{path}'")
         
@@ -1366,7 +1464,7 @@ class AudioLoop:
                         print("The tool was called")
                         function_responses = []
                         for fc in response.tool_call.function_calls:
-                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent", "source_part", "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad", "open_in_freecad", "freecad_convert"]:
+                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent", "source_part", "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad", "open_in_freecad", "freecad_convert", "generate_design"]:
                                 prompt = fc.args.get("prompt", "") # Prompt is not present for all tools
 
                                 # Safety: ALWAYS confirm destructive/system actions, regardless of
@@ -1375,7 +1473,7 @@ class AudioLoop:
                                 _READONLY = {"analyze_screen", "remember", "look_at_camera",
                                              "save_skill", "schedule_task", "spawn_subagent", "source_part",
                                              "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad",
-                                             "open_in_freecad", "freecad_convert"}
+                                             "open_in_freecad", "freecad_convert", "generate_design"}
                                 if fc.name in _DANGEROUS:
                                     confirmation_required = True
                                 elif fc.name in _READONLY:
@@ -1451,6 +1549,13 @@ class AudioLoop:
                                     function_responses.append(types.FunctionResponse(
                                         id=fc.id, name=fc.name,
                                         response={"result": "Generating the lattice now — do not reply to this message."}))
+
+                                elif fc.name == "generate_design":
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'generate_design' args={fc.args}")
+                                    asyncio.create_task(self.handle_generative_design(dict(fc.args)))
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name,
+                                        response={"result": "Running generative design (topology optimization) now — this takes a little while, do not reply to this message."}))
 
                                 elif fc.name == "reverse_engineer_part":
                                     notes = fc.args.get("notes", "")
