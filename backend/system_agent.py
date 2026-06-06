@@ -131,6 +131,25 @@ class SystemAgent:
         except Exception as e:
             return f"Document analysis failed: {e}"
 
+    async def identify(self, image_bytes: bytes, question: str = "") -> str:
+        """Identify what's in a webcam frame (live camera vision)."""
+        try:
+            b64 = base64.standard_b64encode(image_bytes).decode("utf-8")
+            q = question.strip() or ("Identify the main object held up to the camera. Be specific "
+                                     "and concise. If it's a mechanical part, fastener, tool, or "
+                                     "material, name it and note key details (size, type, condition).")
+            resp = await self.client.messages.create(
+                model=self.vision_model, max_tokens=600,
+                system=("You are JARVIS. The user is showing you something through their webcam. "
+                        "Identify it specifically and concisely; address them as 'Sir'."),
+                messages=[{"role": "user", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}},
+                    {"type": "text", "text": q}]}],
+            )
+            return "".join(b.text for b in resp.content if b.type == "text").strip()
+        except Exception as e:
+            return f"Camera identification failed: {e}"
+
     async def analyze_screen(self, question: str = "") -> str:
         try:
             img_bytes = await asyncio.to_thread(self.capture_screen)

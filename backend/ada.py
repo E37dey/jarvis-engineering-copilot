@@ -217,8 +217,14 @@ analyze_screen_tool = {
     "parameters": {"type": "OBJECT", "properties": {
         "question": {"type": "STRING", "description": "What to look for or answer about the screen (optional)."}}}
 }
+look_at_camera_tool = {
+    "name": "look_at_camera",
+    "description": "Look through the user's WEBCAM and identify what they are showing you in real time. Use when the user holds something up and asks 'what is this?', 'identify this', 'what am I holding', or 'look at this part'. Requires the camera to be on.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "question": {"type": "STRING", "description": "What to identify or answer about the camera view (optional)."}}}
+}
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool] + tools_list[0]['function_declarations'][1:]}]
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -962,13 +968,13 @@ class AudioLoop:
                         print("The tool was called")
                         function_responses = []
                         for fc in response.tool_call.function_calls:
-                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen"]:
+                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera"]:
                                 prompt = fc.args.get("prompt", "") # Prompt is not present for all tools
 
                                 # Safety: ALWAYS confirm destructive/system actions, regardless of
                                 # settings; auto-allow read-only ones; others use the settings dict.
                                 _DANGEROUS = {"run_command", "launch_app", "open_path", "write_file"}
-                                _READONLY = {"analyze_screen", "remember"}
+                                _READONLY = {"analyze_screen", "remember", "look_at_camera"}
                                 if fc.name in _DANGEROUS:
                                     confirmation_required = True
                                 elif fc.name in _READONLY:
@@ -1398,6 +1404,21 @@ class AudioLoop:
                                     question = fc.args.get("question", "")
                                     print(f"[ADA DEBUG] [TOOL] Tool Call: 'analyze_screen' q='{question}'")
                                     result_str = await self.system_agent.analyze_screen(question)
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
+
+                                elif fc.name == "look_at_camera":
+                                    question = fc.args.get("question", "")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'look_at_camera' q='{question}'")
+                                    if not self._latest_image_payload:
+                                        result_str = "The camera isn't active, Sir — please switch on the camera so I can see."
+                                    else:
+                                        import base64 as _b64
+                                        try:
+                                            img = _b64.b64decode(self._latest_image_payload.get("data", ""))
+                                            result_str = await self.system_agent.identify(img, question)
+                                        except Exception as e:
+                                            result_str = f"I couldn't read the camera frame, Sir: {e}"
                                     function_responses.append(types.FunctionResponse(
                                         id=fc.id, name=fc.name, response={"result": result_str}))
                         if function_responses:
