@@ -31,6 +31,10 @@ const Visualizer = ({ audioData, isListening, intensity = 0, width = 600, height
         const CYAN = '34, 211, 238';
         const GOLD = '245, 196, 81';
 
+        // Symmetric, temporally-smoothed bars (persists across frames).
+        const BARS = 72;
+        const smooth = new Array(BARS).fill(0.1);
+
         const draw = () => {
             const w = canvas.width;
             const h = canvas.height;
@@ -68,22 +72,35 @@ const Visualizer = ({ audioData, isListening, intensity = 0, width = 600, height
             }
 
             // --- Radial frequency bars (the "voice") ---
-            const bins = data.length || 64;
-            const innerR = base * 1.05;
-            for (let i = 0; i < bins; i++) {
-                // symmetric: mirror left/right for a balanced reactor
-                const v = (data[i] || 0) / 255;
-                const barLen = 6 + v * base * 0.9;
-                const angle = (i / bins) * Math.PI * 2 - Math.PI / 2 + t * 0.05;
+            // Mirror-symmetric about the vertical axis (pairs i / BARS-1-i share a
+            // frequency bin) so the reactor stays balanced no matter where the audio
+            // energy sits — never the lopsided wedge. Length clamped well inside.
+            const bins = data.length;
+            const innerR = base * 1.02;
+            const half = BARS / 2;
+            const maxLen = base * 0.42;
+            ctx.shadowBlur = 4;
+            ctx.shadowColor = `rgba(${CYAN}, 0.7)`;
+            for (let i = 0; i < BARS; i++) {
+                const idx = i < half ? i : BARS - 1 - i;          // fold -> symmetry
+                let v;
+                if (bins) {
+                    const bin = Math.floor((idx / half) * (bins - 1));
+                    v = (data[bin] || 0) / 255;
+                } else {
+                    v = 0.12 + 0.06 * Math.sin(t * 1.6 + idx * 0.45);  // calm idle breathing
+                }
+                smooth[i] += (v - smooth[i]) * 0.22;                // temporal smoothing
+                const sv = Math.min(1, smooth[i]);
+                const barLen = 4 + sv * maxLen;
+                const angle = (i / BARS) * Math.PI * 2 - Math.PI / 2 + t * 0.04;
                 const x1 = cx + Math.cos(angle) * innerR;
                 const y1 = cy + Math.sin(angle) * innerR;
                 const x2 = cx + Math.cos(angle) * (innerR + barLen);
                 const y2 = cy + Math.sin(angle) * (innerR + barLen);
                 ctx.beginPath();
-                ctx.strokeStyle = `rgba(${CYAN}, ${0.4 + v * 0.6})`;
-                ctx.lineWidth = 2.5;
-                ctx.shadowBlur = 8;
-                ctx.shadowColor = `rgba(${CYAN}, 0.8)`;
+                ctx.strokeStyle = `rgba(${CYAN}, ${0.35 + sv * 0.5})`;
+                ctx.lineWidth = 2;
                 ctx.moveTo(x1, y1);
                 ctx.lineTo(x2, y2);
                 ctx.stroke();
