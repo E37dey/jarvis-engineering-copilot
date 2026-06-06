@@ -20,6 +20,7 @@ import JarvisHud from './components/JarvisHud';
 import JarvisTelemetry from './components/JarvisTelemetry';
 import JarvisDashboard from './components/JarvisDashboard';
 import JarvisHologram from './components/JarvisHologram';
+import JarvisBackdrop from './components/JarvisBackdrop';
 import DiagnosisPanel from './components/DiagnosisPanel';
 import MemoryPanel from './components/MemoryPanel';
 import PrintReadinessPanel from './components/PrintReadinessPanel';
@@ -33,6 +34,15 @@ const { ipcRenderer } = window.require('electron');
 function App() {
     // JARVIS boot overlay — shows the startup sequence once per launch
     const [booting, setBooting] = useState(true);
+    // If public/jarvis-bg.png exists, use it as the full-screen cockpit backdrop
+    // (matches the reference render exactly) instead of the generated HUD layers.
+    const [hasBgImage, setHasBgImage] = useState(false);
+    useEffect(() => {
+        const img = new Image();
+        img.onload = () => setHasBgImage(true);
+        img.onerror = () => setHasBgImage(false);
+        img.src = (import.meta.env.BASE_URL || '/') + 'jarvis-bg.png';
+    }, []);
     const [status, setStatus] = useState('Disconnected');
     const [socketConnected, setSocketConnected] = useState(socket.connected); // Track socket connection reactively
     // Auth State
@@ -1492,20 +1502,23 @@ function App() {
             {/* JARVIS cinematic boot sequence (covers the screen, then dissolves) */}
             {booting && <JarvisBoot onComplete={() => setBooting(false)} />}
 
-            {/* Ambient holographic HUD frame (grid, scanlines, corner brackets) */}
-            <JarvisHud />
-
-            {/* Central holographic Iron-Man bust (behind panels + reactor) */}
-            <JarvisHologram />
-
-            {/* Full Iron-Man standby dashboard (corner/edge panels, real telemetry) */}
-            <JarvisDashboard
-                fps={fps}
-                status={status}
-                isConnected={isConnected}
-                isTalking={isTalking}
-                printerCount={printerCount}
-            />
+            {hasBgImage ? (
+                /* Reference cockpit image as the living backdrop (exact match) */
+                <JarvisBackdrop />
+            ) : (
+                <>
+                    {/* Generated fallback cockpit (when no backdrop image present) */}
+                    <JarvisHud />
+                    <JarvisHologram />
+                    <JarvisDashboard
+                        fps={fps}
+                        status={status}
+                        isConnected={isConnected}
+                        isTalking={isTalking}
+                        printerCount={printerCount}
+                    />
+                </>
+            )}
 
             {/* Logic: Show AuthLock if we are NOT authenticated AND (Lock Screen is visible OR Auth is Enabled) 
                 Actually, simpler: isLockScreenVisible is the source of truth for visibility.

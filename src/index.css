@@ -351,6 +351,13 @@ button:disabled { cursor: not-allowed; }
   100% { transform: translateY(720%); opacity: 0; }
 }
 
+/* Full-screen backdrop slow breathing zoom (keeps the still image alive) */
+.bg-breathe { animation: bgBreathe 22s ease-in-out infinite; transform-origin: center 42%; }
+@keyframes bgBreathe {
+  0%, 100% { transform: scale(1.02); }
+  50%      { transform: scale(1.07); }
+}
+
 /* Respect users who prefer less motion: tone the cockpit's ambient loops
    right down (accessibility + battery), keeping the layout intact. */
 @media (prefers-reduced-motion: reduce) {
