@@ -24,6 +24,7 @@ class JarvisVoice:
         self.voice_id = voice_id or os.getenv("ELEVENLABS_VOICE_ID", DEFAULT_VOICE_ID)
         self.model_id = model_id or os.getenv("ELEVENLABS_MODEL_ID", DEFAULT_MODEL_ID)
         self.enabled = bool(self.api_key)
+        self.quota_exceeded = False  # set True on 401/quota so caller can fall back
         if self.enabled:
             print(f"[VOICE] JarvisVoice ready (voice={self.voice_id}, model={self.model_id})")
         else:
@@ -53,6 +54,9 @@ class JarvisVoice:
                     if resp.status_code != 200:
                         body = await resp.aread()
                         print(f"[VOICE] TTS error {resp.status_code}: {body[:200]}")
+                        # Flag quota/auth exhaustion so the caller can fall back to native voice.
+                        if resp.status_code in (401, 429) and (b"quota" in body or b"unauthorized" in body.lower()):
+                            self.quota_exceeded = True
                         return
                     async for chunk in resp.aiter_bytes():
                         if chunk:

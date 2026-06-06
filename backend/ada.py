@@ -303,6 +303,7 @@ class AudioLoop:
         # discarded and we speak the output transcription through ElevenLabs.
         self.voice = JarvisVoice()
         self.use_elevenlabs = self.voice.enabled
+        self._voice_down = False      # set if ElevenLabs runs out of quota -> fall back to native Gemini voice
         self._tts_pending = ""        # buffers streaming text until a full sentence is ready
         self._speech_queue = None     # queue of sentences for the single serialized speech worker
         self._speech_gen = 0          # bumped on interruption to cancel queued/in-flight speech
@@ -422,7 +423,7 @@ class AudioLoop:
 
     def enqueue_speech(self, text):
         """Queue text for the serialized speech worker (one sentence at a time)."""
-        if self.use_elevenlabs and text and text.strip() and self._speech_queue is not None:
+        if self.use_elevenlabs and not self._voice_down and text and text.strip() and self._speech_queue is not None:
             self._speech_queue.put_nowait(text.strip())
 
     async def ingest_document(self, summary, name=""):
@@ -505,6 +506,13 @@ class AudioLoop:
                     tail = len(buf) - (len(buf) % 2)
                     if tail:
                         emit(bytes(buf[:tail]))
+                # If ElevenLabs hit its quota, fall back to Gemini's native voice.
+                if getattr(self.voice, "quota_exceeded", False) and not self._voice_down:
+                    self._voice_down = True
+                    print("[VOICE] ElevenLabs quota exhausted — falling back to Gemini native voice.", flush=True)
+                    if self.on_transcription:
+                        self.on_transcription({"sender": "System",
+                                               "text": "ElevenLabs credits exhausted — switching to Gemini's native voice."})
             except Exception as e:
                 print(f"[VOICE] speech_worker error: {type(e).__name__}: {e}", flush=True)
 
@@ -516,8 +524,10 @@ class AudioLoop:
             b64_data = frame_data 
 
         # Store as the designated "next frame to send"
+        was_empty = self._latest_image_payload is None
         self._latest_image_payload = {"mime_type": "image/jpeg", "data": b64_data}
-        # No event signal needed - listen_audio pulls it
+        if was_empty:
+            print("[ADA DEBUG] [CAMERA] First webcam frame received — camera vision ready.", flush=True)
 
     async def send_realtime(self):
         while True:
@@ -889,7 +899,8 @@ class AudioLoop:
                     if data := response.data:
                         # When the JARVIS (ElevenLabs) voice is active, discard Gemini's
                         # native audio — we speak the output transcription instead.
-                        if not self.use_elevenlabs:
+                        # If ElevenLabs is down (quota), fall back to playing native audio.
+                        if (not self.use_elevenlabs) or self._voice_down:
                             self.audio_in_queue.put_nowait(data)
                         # NOTE: 'continue' removed here to allow processing transcription/tools in same packet
 
