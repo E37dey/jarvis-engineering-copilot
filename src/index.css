@@ -164,3 +164,54 @@ body {
 .j-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
 .j-scroll::-webkit-scrollbar-thumb { background: rgba(34,211,238,0.35); border-radius: 3px; }
 .j-scroll::-webkit-scrollbar-track { background: transparent; }
+
+/* ============================================================
+   FUTURISTIC POLISH LAYER
+   ============================================================ */
+/* Panels breathe with a soft cyan glow */
+.holo-panel { animation: holoPulse 5s ease-in-out infinite; }
+@keyframes holoPulse {
+  0%, 100% { box-shadow: inset 0 0 24px rgba(34,211,238,0.06), 0 0 16px rgba(34,211,238,0.10); }
+  50%      { box-shadow: inset 0 0 30px rgba(34,211,238,0.13), 0 0 30px rgba(34,211,238,0.22); }
+}
+
+/* Drifting starfield/particles for depth */
+.hud-stars {
+  background-image:
+    radial-gradient(1px 1px at 20% 30%, rgba(34,211,238,0.55), transparent),
+    radial-gradient(1px 1px at 70% 60%, rgba(34,211,238,0.4), transparent),
+    radial-gradient(1px 1px at 40% 80%, rgba(245,196,81,0.35), transparent),
+    radial-gradient(2px 2px at 85% 22%, rgba(34,211,238,0.45), transparent),
+    radial-gradient(1px 1px at 12% 72%, rgba(34,211,238,0.35), transparent),
+    radial-gradient(1px 1px at 55% 15%, rgba(34,211,238,0.3), transparent);
+  background-size: 240px 240px, 180px 180px, 300px 300px, 220px 220px, 160px 160px, 280px 280px;
+  animation: starDrift 80s linear infinite;
+}
+@keyframes starDrift {
+  from { background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0; }
+  to   { background-position: 240px 480px, -180px 360px, 180px -300px, -220px -440px, 160px 320px, -280px 280px; }
+}
+
+/* Pulsing ambient core glow behind the UI */
+.hud-core-glow { animation: coreGlow 7s ease-in-out infinite; }
+@keyframes coreGlow {
+  0%, 100% { opacity: 0.22; transform: translate(-50%, -50%) scale(1); }
+  50%      { opacity: 0.42; transform: translate(-50%, -50%) scale(1.12); }
+}
+
+/* Animated corner brackets */
+.corner-pulse { animation: cornerPulse 3.6s ease-in-out infinite; }
+@keyframes cornerPulse {
+  0%, 100% { opacity: 0.45; filter: drop-shadow(0 0 4px rgba(34,211,238,0.4)); }
+  50%      { opacity: 1; filter: drop-shadow(0 0 9px rgba(34,211,238,0.85)); }
+}
+
+/* A full-width scan line sweeping the screen */
+.scan-line {
+  position: absolute; left: 0; right: 0; height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(34,211,238,0.55), transparent);
+  box-shadow: 0 0 12px rgba(34,211,238,0.5);
+  opacity: 0.35;
+  animation: scanLineMove 9s linear infinite;
+}
+@keyframes scanLineMove { 0% { top: -2%; } 100% { top: 102%; } }

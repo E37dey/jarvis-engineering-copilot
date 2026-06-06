@@ -7,8 +7,15 @@ import React from 'react';
  */
 function JarvisHud() {
     return (
-        <div className="fixed inset-0 z-[5] pointer-events-none select-none">
-            {/* Drifting perspective grid */}
+        <div className="fixed inset-0 z-[5] pointer-events-none select-none overflow-hidden">
+            {/* Pulsing ambient core glow */}
+            <div className="hud-core-glow absolute top-1/2 left-1/2" style={{
+                width: '70vw', height: '70vw', borderRadius: '9999px',
+                background: 'radial-gradient(circle, rgba(34,211,238,0.12) 0%, rgba(34,211,238,0.04) 40%, transparent 70%)',
+            }} />
+
+            {/* Drifting starfield + perspective grid */}
+            <div className="absolute inset-0 hud-stars opacity-70" />
             <div className="absolute inset-0 hud-grid" />
 
             {/* Radial vignette to focus the center */}
@@ -17,9 +24,10 @@ function JarvisHud() {
                 style={{ background: 'radial-gradient(ellipse at center, transparent 45%, rgba(0,0,0,0.55) 100%)' }}
             />
 
-            {/* Scanline texture + moving sweep */}
+            {/* Scanline texture + moving sweeps */}
             <div className="absolute inset-0 scanlines" />
             <div className="scan-sweep" />
+            <div className="scan-line" />
 
             {/* Corner brackets */}
             <Corner className="top-3 left-3 border-t-2 border-l-2" />
@@ -37,8 +45,7 @@ function JarvisHud() {
 function Corner({ className }) {
     return (
         <div
-            className={`absolute w-10 h-10 border-cyan-400/60 ${className}`}
-            style={{ filter: 'drop-shadow(0 0 6px rgba(34,211,238,0.5))' }}
+            className={`absolute w-12 h-12 border-cyan-400/70 corner-pulse ${className}`}
         />
     );
 }
