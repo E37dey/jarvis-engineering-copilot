@@ -13,7 +13,7 @@ import React, { useState } from 'react';
  * Visualizer (whose reactor lands on the chest). If the asset is missing it
  * renders nothing — the rest of the cockpit is unaffected.
  */
-const SRC = (import.meta.env.BASE_URL || '/') + 'hologram.png';
+const SRC = (import.meta.env.BASE_URL || '/') + 'figure.png';
 
 function JarvisHologram() {
     const [ok, setOk] = useState(true);
