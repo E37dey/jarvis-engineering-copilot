@@ -60,17 +60,38 @@ body {
   backdrop-filter: blur(14px);
 }
 
-/* HUD corner bracket (apply to a positioned element) */
-.hud-corner::before,
-.hud-corner::after {
-  content: '';
-  position: absolute;
-  width: 18px; height: 18px;
-  border-color: var(--j-cyan);
-  pointer-events: none;
+/* HUD corner brackets — all 4 corners drawn in ONE ::before (cyan + gold accents),
+   leaving ::after free for the animated border below. */
+.hud-corner::before {
+  content: ''; position: absolute; inset: -1px; pointer-events: none; border-radius: inherit;
+  background:
+    linear-gradient(var(--j-cyan), var(--j-cyan)) top left / 16px 2px no-repeat,
+    linear-gradient(var(--j-cyan), var(--j-cyan)) top left / 2px 16px no-repeat,
+    linear-gradient(var(--j-gold), var(--j-gold)) top right / 16px 2px no-repeat,
+    linear-gradient(var(--j-gold), var(--j-gold)) top right / 2px 16px no-repeat,
+    linear-gradient(var(--j-gold), var(--j-gold)) bottom left / 16px 2px no-repeat,
+    linear-gradient(var(--j-gold), var(--j-gold)) bottom left / 2px 16px no-repeat,
+    linear-gradient(var(--j-cyan), var(--j-cyan)) bottom right / 16px 2px no-repeat,
+    linear-gradient(var(--j-cyan), var(--j-cyan)) bottom right / 2px 16px no-repeat;
+  filter: drop-shadow(0 0 4px rgba(34,211,238,0.5));
 }
-.hud-corner::before { top: -1px; left: -1px; border-top: 2px solid; border-left: 2px solid; }
-.hud-corner::after  { bottom: -1px; right: -1px; border-bottom: 2px solid; border-right: 2px solid; }
+
+/* Animated rotating glow border (cyan→gold arc travels around the panel) */
+@property --holo-angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+.holo-panel::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  padding: 1.5px;
+  background: conic-gradient(from var(--holo-angle),
+    transparent 0deg 250deg,
+    rgba(34,211,238,0.9) 300deg,
+    rgba(245,196,81,0.8) 330deg,
+    transparent 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+          mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+  animation: holoBorder 5s linear infinite;
+}
+@keyframes holoBorder { to { --holo-angle: 360deg; } }
 
 /* ============================================================
    ANIMATED BACKGROUND LAYERS (HUD)
@@ -215,3 +236,25 @@ body {
   animation: scanLineMove 9s linear infinite;
 }
 @keyframes scanLineMove { 0% { top: -2%; } 100% { top: 102%; } }
+
+/* 3D perspective grid floor (Tron-style depth at the bottom) */
+.hud-floor {
+  position: absolute; left: -30%; right: -30%; bottom: -12%; height: 60%;
+  background-image:
+    linear-gradient(rgba(34,211,238,0.20) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34,211,238,0.20) 1px, transparent 1px);
+  background-size: 54px 54px;
+  transform: perspective(440px) rotateX(64deg);
+  transform-origin: bottom center;
+  -webkit-mask-image: linear-gradient(to top, black 0%, transparent 75%);
+          mask-image: linear-gradient(to top, black 0%, transparent 75%);
+  animation: floorMove 5s linear infinite;
+  pointer-events: none;
+}
+@keyframes floorMove { from { background-position: 0 0; } to { background-position: 0 54px; } }
+
+/* Gold divider accent for dense-HUD readouts */
+.j-divider {
+  height: 1px; width: 100%;
+  background: linear-gradient(90deg, transparent, rgba(245,196,81,0.4), rgba(34,211,238,0.4), transparent);
+}

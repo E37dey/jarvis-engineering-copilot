@@ -14,9 +14,10 @@ function JarvisHud() {
                 background: 'radial-gradient(circle, rgba(34,211,238,0.12) 0%, rgba(34,211,238,0.04) 40%, transparent 70%)',
             }} />
 
-            {/* Drifting starfield + perspective grid */}
+            {/* Drifting starfield + perspective grid + 3D floor */}
             <div className="absolute inset-0 hud-stars opacity-70" />
             <div className="absolute inset-0 hud-grid" />
+            <div className="hud-floor" />
 
             {/* Radial vignette to focus the center */}
             <div
