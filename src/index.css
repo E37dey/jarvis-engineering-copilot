@@ -326,6 +326,34 @@ button:disabled { cursor: not-allowed; }
 [data-tip]:hover::after, [data-tip]:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
 [data-tip]:hover::before, [data-tip]:focus-visible::before { opacity: 1; }
 
+/* ============================================================
+   CENTRAL HOLOGRAM (Iron-Man wireframe bust)
+   ============================================================ */
+.holo-figure {
+  filter: drop-shadow(0 0 6px rgba(34,211,238,0.55)) drop-shadow(0 0 18px rgba(34,211,238,0.25));
+  animation: holoFloat 7s ease-in-out infinite, holoFlicker 6s infinite steps(1);
+}
+@keyframes holoFloat {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-10px); }
+}
+@keyframes holoFlicker {
+  0%, 88%, 100% { opacity: 1; }
+  89% { opacity: 0.82; } 90% { opacity: 1; } 93% { opacity: 0.9; } 94% { opacity: 1; }
+}
+/* Bright scan band travelling down the figure */
+.holo-scanband { animation: holoScan 4.5s linear infinite; transform-box: fill-box; }
+@keyframes holoScan {
+  0%   { transform: translateY(-30px); opacity: 0; }
+  10%  { opacity: 1; }
+  90%  { opacity: 1; }
+  100% { transform: translateY(340px); opacity: 0; }
+}
+.holo-eye  { animation: holoEye 3.5s ease-in-out infinite; }
+@keyframes holoEye {
+  0%, 100% { opacity: 0.85; } 50% { opacity: 1; }
+}
+
 /* Respect users who prefer less motion: tone the cockpit's ambient loops
    right down (accessibility + battery), keeping the layout intact. */
 @media (prefers-reduced-motion: reduce) {

@@ -19,6 +19,7 @@ import JarvisBoot from './components/JarvisBoot';
 import JarvisHud from './components/JarvisHud';
 import JarvisTelemetry from './components/JarvisTelemetry';
 import JarvisDashboard from './components/JarvisDashboard';
+import JarvisHologram from './components/JarvisHologram';
 import DiagnosisPanel from './components/DiagnosisPanel';
 import MemoryPanel from './components/MemoryPanel';
 import PrintReadinessPanel from './components/PrintReadinessPanel';
@@ -1493,6 +1494,9 @@ function App() {
 
             {/* Ambient holographic HUD frame (grid, scanlines, corner brackets) */}
             <JarvisHud />
+
+            {/* Central holographic Iron-Man bust (behind panels + reactor) */}
+            <JarvisHologram />
 
             {/* Full Iron-Man standby dashboard (corner/edge panels, real telemetry) */}
             <JarvisDashboard
