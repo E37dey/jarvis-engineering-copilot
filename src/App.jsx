@@ -18,6 +18,7 @@ import SettingsWindow from './components/SettingsWindow';
 import JarvisBoot from './components/JarvisBoot';
 import JarvisHud from './components/JarvisHud';
 import JarvisTelemetry from './components/JarvisTelemetry';
+import DiagnosisPanel from './components/DiagnosisPanel';
 
 
 
@@ -52,6 +53,7 @@ function App() {
     const [isConnected, setIsConnected] = useState(true); // Power state DEFAULT ON
     const [isMuted, setIsMuted] = useState(true); // Mic state DEFAULT MUTED
     const [isTalking, setIsTalking] = useState(false); // Push-to-talk active (holding)
+    const [diagnosis, setDiagnosis] = useState(null); // Phase 3 broken-part diagnosis
     const [isVideoOn, setIsVideoOn] = useState(false); // Video state
     const [messages, setMessages] = useState([]);
     const [inputValue, setInputValue] = useState('');
@@ -476,6 +478,15 @@ function App() {
             setConfirmationRequest(data);
         });
 
+        // Phase 3: broken-part diagnosis
+        socket.on('diagnosis_status', (data) => {
+            setDiagnosis((prev) => ({ ...(prev || {}), status: data.status }));
+        });
+        socket.on('diagnosis_result', (data) => {
+            console.log("Diagnosis:", data);
+            setDiagnosis({ status: 'done', ...data });
+        });
+
         // Handle Print Window Request (from CadWindow)
         socket.on('request_print_window', () => {
             setShowPrinterWindow(true);
@@ -634,6 +645,8 @@ function App() {
             socket.off('browser_frame');
             socket.off('transcription');
             socket.off('tool_confirmation_request');
+            socket.off('diagnosis_status');
+            socket.off('diagnosis_result');
             socket.off('kasa_devices');
             socket.off('printer_list');
             socket.off('slicing_progress');
@@ -1115,6 +1128,29 @@ function App() {
         pttStartRef.current = false;
         setIsTalking(false);
         socket.emit('ptt_stop');
+    };
+
+    // --- Phase 3: capture a webcam frame and ask JARVIS to diagnose the part ---
+    const diagnosePart = async () => {
+        let v = videoRef.current;
+        if (!isVideoOn || !v || v.videoWidth === 0) {
+            addMessage('System', 'Activating optical sensor for diagnosis…');
+            await startVideo();
+            await new Promise((r) => setTimeout(r, 1300)); // let the camera warm up
+            v = videoRef.current;
+        }
+        if (!v || v.videoWidth === 0) {
+            addMessage('System', 'Camera not ready — please try again.');
+            return;
+        }
+        const c = document.createElement('canvas');
+        c.width = v.videoWidth;
+        c.height = v.videoHeight;
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        const dataUrl = c.toDataURL('image/jpeg', 0.85);
+        setDiagnosis({ status: 'analyzing' });
+        addMessage('You', '[Presenting a component to JARVIS for diagnosis]');
+        socket.emit('diagnose_part', { image: dataUrl });
     };
 
     // Spacebar = push-to-talk (ignored while typing in an input/textarea)
@@ -1701,6 +1737,7 @@ function App() {
                         onToggleMute={toggleMute}
                         onToggleVideo={toggleVideo}
                         onToggleSettings={() => setShowSettings(!showSettings)}
+                        onDiagnose={diagnosePart}
                         onToggleHand={() => setIsHandTrackingEnabled(!isHandTrackingEnabled)}
                         onToggleKasa={toggleKasaWindow}
                         showKasaWindow={showKasaWindow}
@@ -1744,6 +1781,9 @@ function App() {
                 )}
 
                 {/* Memory Prompt removed - memory is now actively saved to project */}
+
+                {/* Broken-part Diagnosis Panel (Phase 3) */}
+                <DiagnosisPanel data={diagnosis} onClose={() => setDiagnosis(null)} />
 
                 {/* Tool Confirmation Modal */}
                 <ConfirmationPopup

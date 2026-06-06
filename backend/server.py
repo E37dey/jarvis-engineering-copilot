@@ -25,6 +25,7 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 import ada
 from authenticator import FaceAuthenticator
 from kasa_agent import KasaAgent
+from broken_part_agent import BrokenPartAgent
 
 # Create a Socket.IO server
 sio = socketio.AsyncServer(async_mode='asgi', cors_allowed_origins='*')
@@ -52,6 +53,7 @@ signal.signal(signal.SIGTERM, signal_handler)
 
 # Global state
 audio_loop = None
+broken_part_agent = None  # lazy-init BrokenPartAgent (Phase 3 diagnosis)
 loop_task = None
 authenticator = None
 kasa_agent = KasaAgent()
@@ -416,6 +418,45 @@ async def ptt_stop(sid):
         audio_loop.set_paused(True)          # stop reading new mic audio
         await audio_loop.end_turn()          # flush buffered audio + activity_end
         print("[PTT] Mic CLOSED")
+
+@sio.event
+async def diagnose_part(sid, data):
+    """Phase 3: diagnose a photographed part. data = {image: <dataURL/base64 jpeg>, note?}.
+    Runs Gemini Vision diagnosis, speaks the verdict, and — if a print is warranted —
+    generates the repair/replacement model via the CAD agent."""
+    global audio_loop, broken_part_agent
+    import base64
+    try:
+        img = (data or {}).get('image', '')
+        if ',' in img:
+            img = img.split(',', 1)[1]  # strip 'data:image/jpeg;base64,' prefix
+        image_bytes = base64.b64decode(img)
+        note = (data or {}).get('note', '')
+
+        await sio.emit('diagnosis_status', {'status': 'analyzing'})
+        if broken_part_agent is None:
+            broken_part_agent = BrokenPartAgent()
+
+        dx = await broken_part_agent.diagnose(image_bytes, note)
+        if not dx:
+            await sio.emit('diagnosis_status', {'status': 'error'})
+            if audio_loop:
+                audio_loop.announce("My apologies, Sir, I was unable to analyse that image.")
+            return
+
+        await sio.emit('diagnosis_result', dx.model_dump())
+        if audio_loop:
+            audio_loop.announce(dx.spoken_summary)
+
+        # If a print is warranted, generate the repair/replacement model.
+        if dx.approach in ('repair_aid', 'replacement') and dx.cad_prompt and audio_loop:
+            print(f"[diagnose_part] Generating {dx.approach}: {dx.cad_prompt[:80]}", flush=True)
+            asyncio.create_task(audio_loop.handle_cad_request(dx.cad_prompt))
+    except Exception as e:
+        import traceback
+        print(f"[diagnose_part] error: {e}", flush=True)
+        traceback.print_exc()
+        await sio.emit('diagnosis_status', {'status': 'error'})
 
 @sio.event
 async def confirm_tool(sid, data):

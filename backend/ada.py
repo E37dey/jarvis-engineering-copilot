@@ -367,6 +367,19 @@ class AudioLoop:
         if self.use_elevenlabs and text and text.strip() and self._speech_queue is not None:
             self._speech_queue.put_nowait(text.strip())
 
+    def announce(self, text):
+        """Speak a system/diagnosis line in JARVIS's voice and show it in the chat log.
+        Used by features outside the live conversation loop (e.g. part diagnosis)."""
+        if not text:
+            return
+        if self.on_transcription:
+            self.on_transcription({"sender": "ADA", "text": text})
+        # split into sentences so the serialized worker speaks them in order
+        import re
+        for s in re.split(r'(?<=[.!?])\s+', text.strip()):
+            if s.strip():
+                self.enqueue_speech(s)
+
     def flush_sentences(self, final=False):
         """Move complete sentences from the streaming buffer into the speech queue.
         Speaking per-sentence lets JARVIS start talking before the full turn ends."""

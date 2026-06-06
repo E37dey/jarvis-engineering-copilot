@@ -1,5 +1,5 @@
 import React from 'react';
-import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Lightbulb, Printer, Globe, Box } from 'lucide-react';
+import { Mic, MicOff, Settings, Power, Video, VideoOff, Hand, Lightbulb, Printer, Globe, Box, ScanSearch } from 'lucide-react';
 
 const ToolsModule = ({
     isConnected,
@@ -16,6 +16,7 @@ const ToolsModule = ({
     onToggleSettings,
 
     onToggleHand,
+    onDiagnose,
     onToggleKasa,
     showKasaWindow,
     onTogglePrinter,
@@ -105,6 +106,19 @@ const ToolsModule = ({
                         } `}
                 >
                     <Hand size={24} />
+                </button>
+
+                {/* Diagnose Broken Part (Phase 3) */}
+                <button
+                    onClick={onDiagnose}
+                    disabled={!isConnected}
+                    title="Diagnose a broken part (camera)"
+                    className={`p-3 rounded-full border-2 transition-all duration-300 ${!isConnected
+                        ? 'border-gray-800 text-gray-800 cursor-not-allowed'
+                        : 'border-amber-600/60 text-amber-400 hover:border-amber-400 hover:text-amber-300 hover:bg-amber-500/10 hover:shadow-[0_0_15px_rgba(245,196,81,0.3)]'
+                        } `}
+                >
+                    <ScanSearch size={24} />
                 </button>
 
                 {/* Kasa Light Control */}

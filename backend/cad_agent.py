@@ -13,8 +13,9 @@ load_dotenv()
 class CadAgent:
     def __init__(self, on_thought=None, on_status=None):
         self.client = genai.Client(http_options={"api_version": "v1beta"}, api_key=os.getenv("GEMINI_API_KEY"))
-        # Using Gemini 2.5 Pro for thinking/streaming support
-        self.model = "gemini-3-pro-preview"
+        # gemini-2.5-flash works on free tier (gemini-3-pro is limit:0 -> 429).
+        # Override with GEMINI_CAD_MODEL if you have a paid key.
+        self.model = os.getenv("GEMINI_CAD_MODEL", "gemini-2.5-flash")
         self.on_thought = on_thought  # Callback for streaming thoughts 
         self.on_status = on_status  # Callback for retry status info
         
