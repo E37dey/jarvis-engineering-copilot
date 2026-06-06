@@ -341,17 +341,14 @@ button:disabled { cursor: not-allowed; }
   0%, 88%, 100% { opacity: 1; }
   89% { opacity: 0.82; } 90% { opacity: 1; } 93% { opacity: 0.9; } 94% { opacity: 1; }
 }
-/* Bright scan band travelling down the figure */
-.holo-scanband { animation: holoScan 4.5s linear infinite; transform-box: fill-box; }
+/* Bright scan band travelling down the figure (band height ~14% of container,
+   so translateY ~720% of its own height sweeps the full figure). */
+.holo-scanband { animation: holoScan 4.5s linear infinite; }
 @keyframes holoScan {
-  0%   { transform: translateY(-30px); opacity: 0; }
+  0%   { transform: translateY(-100%); opacity: 0; }
   10%  { opacity: 1; }
   90%  { opacity: 1; }
-  100% { transform: translateY(340px); opacity: 0; }
-}
-.holo-eye  { animation: holoEye 3.5s ease-in-out infinite; }
-@keyframes holoEye {
-  0%, 100% { opacity: 0.85; } 50% { opacity: 1; }
+  100% { transform: translateY(720%); opacity: 0; }
 }
 
 /* Respect users who prefer less motion: tone the cockpit's ambient loops
