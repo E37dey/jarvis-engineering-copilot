@@ -256,6 +256,12 @@ generate_lattice_tool = {
         "wall_level": {"type": "NUMBER", "description": "Density knob 0.1 (airy) to 0.8 (dense), default 0.3."},
         "pattern": {"type": "STRING", "description": "'gyroid' (default, self-supporting) or 'schwarz' (stiffer, larger pores)."}}}
 }
+reverse_engineer_tool = {
+    "name": "reverse_engineer_part",
+    "description": "Mechanical REVERSE ENGINEERING: look at the physical part the user is holding up to the camera and reconstruct it into an editable parametric CAD model (STEP/STL). Use when the user wants to scan/copy/reverse-engineer/recreate/digitize a real existing part. Tip: a visible scale reference (ruler, caliper, coin, known bolt) improves dimensional accuracy.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "notes": {"type": "STRING", "description": "Optional hints about the part: what it is, known dimensions, material, or a visible scale reference."}}}
+}
 source_part_tool = {
     "name": "source_part",
     "description": "Look up a REAL off-the-shelf component (bearing, fastener/screw, stepper/servo motor, MCU board, linear rail, gear) in the step.parts catalog (12,000+ real STEP models) and optionally download its manufacturer STEP into the project. Use this to design AROUND standard hardware with exact dimensions instead of guessing — e.g. before modelling a bearing seat, source the bearing.",
@@ -264,7 +270,7 @@ source_part_tool = {
         "download": {"type": "BOOLEAN", "description": "If true, download the top match's STEP file into the current project."}}, "required": ["query"]}
 }
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool] + tools_list[0]['function_declarations'][1:]}]
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -291,6 +297,9 @@ config = types.LiveConnectConfig(
         "plan in one short sentence and proceed, only pausing for genuinely destructive system actions. "
         "You can also control the computer (launch_app, run_command, open_path), read the screen "
         "(analyze_screen), and remember things (remember) — use them when they help the task. "
+        "REVERSE ENGINEERING: when the user holds a real physical part to the camera and wants to "
+        "scan/copy/recreate/digitize it, use reverse_engineer_part to rebuild it as an editable "
+        "parametric CAD model — remind them a visible ruler/caliper/coin improves dimensional accuracy. "
         "GENERATIVE DESIGN: for lightweighting, breathability, or energy absorption, use "
         "generate_lattice to produce a self-supporting TPMS (gyroid/schwarz) infill block. "
         "PARTS SOURCING: before designing around standard hardware (bearings, screws, motors, "
@@ -818,26 +827,23 @@ class AudioLoop:
         
         # Call the secondary agent with project path
         cad_data = await self.cad_agent.generate_prototype(prompt, output_dir=cad_output_dir)
-        
+        await self._finalize_cad_result(cad_data, prompt, kind="CAD generation")
+
+    async def _finalize_cad_result(self, cad_data, label, kind="CAD generation"):
+        """Shared post-processing for any CAD-producing agent (generate / reverse-
+        engineer): dispatch to viewer, save artifacts (incl. STEP master), log to
+        memory, run DFM analysis, and notify the model to speak the result."""
         if cad_data:
-            print(f"[ADA DEBUG] [OK] CadAgent returned data successfully.")
-            print(f"[ADA DEBUG] [INFO] Data Check: {len(cad_data.get('vertices', []))} vertices, {len(cad_data.get('edges', []))} edges.")
-            
+            print(f"[ADA DEBUG] [OK] CadAgent returned data ({kind}).")
             if self.on_cad_data:
-                print(f"[ADA DEBUG] [SEND] Dispatching data to frontend callback...")
                 self.on_cad_data(cad_data)
-                print(f"[ADA DEBUG] [SENT] Dispatch complete.")
-            
+
             # Save to Project
-            if 'file_path' in cad_data:
-                self.project_manager.save_cad_artifact(cad_data['file_path'], prompt)
-            else:
-                 # Fallback (legacy support)
-                 self.project_manager.save_cad_artifact("output.stl", prompt)
+            self.project_manager.save_cad_artifact(cad_data.get('file_path', "output.stl"), label)
 
             # Log the part to long-term memory (cross-session)
             if getattr(self, "memory", None):
-                self.memory.log_part(prompt)
+                self.memory.log_part(label)
 
             # Phase 4: DFM / print-readiness analysis (personalised via memory).
             dfm_summary = ""
@@ -860,38 +866,64 @@ class AudioLoop:
             exports = cad_data.get("exports") or {}
             export_summary = ""
             if exports:
-                # Save the editable STEP master to the project alongside the STL.
                 step_path = exports.get("step")
                 if step_path:
                     try:
-                        self.project_manager.save_cad_artifact(step_path, prompt + " (STEP master)")
+                        self.project_manager.save_cad_artifact(step_path, label + " (STEP master)")
                     except Exception as e:
                         print(f"[ADA DEBUG] [ERR] Could not save STEP artifact: {e}")
                 fmt_names = ", ".join(f.upper() for f in exports.keys())
                 export_summary = (f"\nExported {len(exports)} formats: {fmt_names}. "
-                                  "Mention that the editable STEP master is saved (opens in Fusion/SolidWorks), "
+                                  "Mention the editable STEP master is saved (opens in Fusion/SolidWorks), "
                                   "plus STL/3MF for printing. " if step_path else
                                   f"\nExported formats: {fmt_names}. ")
                 print(f"[ADA DEBUG] [EXPORT] {export_summary.strip()}")
 
-            # Notify the model that the task is done - this triggers speech about completion
-            completion_msg = ("System Notification: CAD generation is complete! The 3D model is now displayed. "
+            completion_msg = (f"System Notification: {kind} is complete! The 3D model is now displayed. "
                               "Tell the user it's ready and, if there are any concerns, mention them briefly. "
                               + export_summary
                               + (f"\n{dfm_summary}" if dfm_summary else ""))
             try:
                 await self.session.send(input=completion_msg, end_of_turn=True)
-                print(f"[ADA DEBUG] [NOTE] Sent completion notification to model.")
             except Exception as e:
-                 print(f"[ADA DEBUG] [ERR] Failed to send completion notification: {e}")
-
+                print(f"[ADA DEBUG] [ERR] Failed to send completion notification: {e}")
         else:
-            print(f"[ADA DEBUG] [ERR] CadAgent returned None.")
-            # Optionally notify failure
+            print(f"[ADA DEBUG] [ERR] CadAgent returned None ({kind}).")
             try:
-                await self.session.send(input="System Notification: CAD generation failed.", end_of_turn=True)
+                await self.session.send(input=f"System Notification: {kind} failed.", end_of_turn=True)
             except Exception:
                 pass
+
+    async def handle_reverse_engineer_request(self, notes=""):
+        """Mechanical reverse engineering: capture the live camera frame and
+        reconstruct the physical part into a parametric CAD model."""
+        print(f"[ADA DEBUG] [RE] Reverse-engineer task started (notes='{notes}')")
+        if not self._latest_image_payload:
+            try:
+                await self.session.send(input="System Notification: No camera frame available. "
+                                        "Tell the user to switch on the camera and hold the part up to it.",
+                                        end_of_turn=True)
+            except Exception:
+                pass
+            return
+        if self.on_cad_status:
+            self.on_cad_status("generating")
+
+        # Auto-create a project if still in temp (mirror handle_cad_request).
+        if self.project_manager.current_project == "temp":
+            import datetime
+            new_project_name = f"Project_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            if self.project_manager.create_project(new_project_name)[0]:
+                self.project_manager.switch_project(new_project_name)
+                if self.on_project_update:
+                    self.on_project_update(new_project_name)
+
+        cad_output_dir = str(self.project_manager.get_current_project_path() / "cad")
+        img_b64 = self._latest_image_payload.get("data", "")
+        cad_data = await self.cad_agent.reverse_engineer_prototype(
+            img_b64, notes=notes, media_type="image/jpeg", output_dir=cad_output_dir)
+        await self._finalize_cad_result(cad_data, f"Reverse-engineered part: {notes or 'from photo'}",
+                                        kind="Reverse engineering")
 
     async def handle_lattice_request(self, params):
         """Generative/additive: build a TPMS lattice (gyroid/schwarz) and treat the
@@ -1174,7 +1206,7 @@ class AudioLoop:
                         print("The tool was called")
                         function_responses = []
                         for fc in response.tool_call.function_calls:
-                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent", "source_part", "generate_lattice"]:
+                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent", "source_part", "generate_lattice", "reverse_engineer_part"]:
                                 prompt = fc.args.get("prompt", "") # Prompt is not present for all tools
 
                                 # Safety: ALWAYS confirm destructive/system actions, regardless of
@@ -1182,7 +1214,7 @@ class AudioLoop:
                                 _DANGEROUS = {"run_command", "launch_app", "open_path", "write_file"}
                                 _READONLY = {"analyze_screen", "remember", "look_at_camera",
                                              "save_skill", "schedule_task", "spawn_subagent", "source_part",
-                                             "generate_lattice"}
+                                             "generate_lattice", "reverse_engineer_part"}
                                 if fc.name in _DANGEROUS:
                                     confirmation_required = True
                                 elif fc.name in _READONLY:
@@ -1258,6 +1290,14 @@ class AudioLoop:
                                     function_responses.append(types.FunctionResponse(
                                         id=fc.id, name=fc.name,
                                         response={"result": "Generating the lattice now — do not reply to this message."}))
+
+                                elif fc.name == "reverse_engineer_part":
+                                    notes = fc.args.get("notes", "")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'reverse_engineer_part' notes='{notes}'")
+                                    asyncio.create_task(self.handle_reverse_engineer_request(notes))
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name,
+                                        response={"result": "Reverse-engineering the part from the camera now — do not reply to this message."}))
 
                                 elif fc.name == "run_web_agent":
                                     print(f"[ADA DEBUG] [TOOL] Tool Call: 'run_web_agent' with prompt='{prompt}'")

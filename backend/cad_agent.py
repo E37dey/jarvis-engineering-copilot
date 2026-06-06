@@ -198,6 +198,96 @@ result_part = part.part
 export_stl(result_part, 'output.stl')
 """
 
+    async def reverse_engineer_prototype(self, image_b64: str, notes: str = "",
+                                         media_type: str = "image/jpeg",
+                                         output_dir: Optional[str] = None):
+        """Mechanical reverse engineering: reconstruct a parametric build123d solid
+        from a PHOTO of a real physical part. Uses Claude vision to identify features
+        and estimate dimensions, then runs the same execute + multi-format export
+        pipeline as generate_prototype (STEP/STL/3MF/GLB + DFM downstream)."""
+        print(f"[CadAgent DEBUG] [START] Reverse-engineering from image (notes='{notes[:60]}')")
+        try:
+            if output_dir:
+                os.makedirs(output_dir, exist_ok=True)
+                work_dir = output_dir
+            else:
+                import tempfile
+                work_dir = tempfile.gettempdir()
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            output_stl = os.path.join(work_dir, f"reverse_{timestamp}.stl")
+            script_path = os.path.join(work_dir, "current_design.py")
+
+            re_instructions = (
+                "REVERSE ENGINEERING TASK — reconstruct the real physical part in this photo "
+                "into a clean, PARAMETRIC build123d solid.\n"
+                "1. Identify the part and its geometric features (overall body, holes, bosses, "
+                "slots, ribs, fillets, chamfers, threads).\n"
+                "2. Estimate real-world dimensions in MILLIMETERS. If a scale reference is visible "
+                "(ruler/caliper, a coin, a known Mx fastener, a fingertip ~16mm wide), use it for scale. "
+                "Otherwise assume typical real-world sizing for such a part.\n"
+                "3. Start the script with a comment block listing the ASSUMED key dimensions so the "
+                "user can correct them, e.g. # ASSUMED: outer_d=40, height=12, bore=8, ...\n"
+                "4. Reconstruct ONE clean result_part using parametric primitives + holes/fillets "
+                "(don't trace organic contours pixel-by-pixel). Follow all the build123d API rules above.\n"
+                f"User notes about the part: {notes or '(none)'}"
+            )
+            first_prompt = [
+                {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
+                {"type": "text", "text": re_instructions},
+            ]
+
+            max_retries = 3
+            current_prompt = first_prompt
+            for attempt in range(max_retries):
+                if self.on_status:
+                    self.on_status({"status": "generating" if attempt == 0 else "retrying",
+                                    "attempt": attempt + 1, "max_attempts": max_retries, "error": None})
+                raw_content = await self._stream_script(current_prompt, attempt, max_retries)
+                if raw_content is None:
+                    continue
+                if not raw_content:
+                    return None
+                code_match = re.search(r'```python(.*?)```', raw_content, re.DOTALL)
+                if code_match:
+                    code = code_match.group(1).strip()
+                elif any(tok in raw_content for tok in ("build123d", "BuildPart", "result_part", "export_stl")):
+                    code = raw_content.replace("```python", "").replace("```", "").strip()
+                else:
+                    return None
+                safe_output_path = output_stl.replace("\\", "\\\\")
+                with open(script_path, "w") as f:
+                    f.write(code.replace("output.stl", safe_output_path))
+                    f.write(self._export_epilogue(output_stl))
+                try:
+                    proc = await asyncio.to_thread(subprocess.run, [sys.executable, script_path],
+                                                   capture_output=True, text=True)
+                    stderr = proc.stderr
+                except Exception as e:
+                    proc = type('obj', (object,), {'returncode': 1})(); stderr = str(e)
+                if proc.returncode != 0:
+                    if self.on_status:
+                        self.on_status({"status": "retrying", "attempt": attempt + 1,
+                                        "max_attempts": max_retries, "error": stderr.strip().split(chr(10))[-1][:100]})
+                    current_prompt = (f"The reconstruction script failed:\n{stderr}\n\n"
+                                      "Fix it using ONLY the real build123d API (RegularPolygon(radius,side_count); "
+                                      "Box/Cylinder/Sphere; Hole inside BuildPart; result_part = part.part). "
+                                      "Return the FULL corrected script only.")
+                    continue
+                if os.path.exists(output_stl):
+                    with open(output_stl, "rb") as f:
+                        b64_stl = base64.b64encode(f.read()).decode('utf-8')
+                    return {"format": "stl", "data": b64_stl, "file_path": output_stl,
+                            "exports": self._collect_exports(output_stl)}
+                current_prompt = "The script ran but produced no output.stl. Ensure export_stl(result_part, 'output.stl')."
+            if self.on_status:
+                self.on_status({"status": "failed", "attempt": max_retries,
+                                "max_attempts": max_retries, "error": "Reverse engineering failed"})
+            return None
+        except Exception as e:
+            print(f"CadAgent reverse_engineer Error: {e}")
+            import traceback; traceback.print_exc()
+            return None
+
     async def generate_prototype(self, prompt: str, output_dir: Optional[str] = None):
         """
         Generates 3D geometry by asking Gemini for a script, then running it LOCALLY.
