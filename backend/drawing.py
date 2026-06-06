@@ -1,21 +1,24 @@
 """
-drawing.py — professional 2D technical drawings from a 3D model.
+drawing.py — professional 2D engineering drawings from a 3D model (SolidWorks-style).
 
-Produces a proper engineering drawing SHEET (SVG): third-angle Front / Top /
-Right orthographic views + an isometric, with hidden-line removal, OVERALL
-DIMENSIONS (extension + dimension lines with arrowheads), diameter callouts for
-bores, a title block (part, material, scale, units, date) and a general-tolerance
-note. Also writes a clean DXF of the geometry for CAD editing / laser cutting.
+Produces a full drawing SHEET (SVG): third-angle Front / Top / Right views + an
+isometric, with hidden-line removal AND proper manufacturing annotation:
+  - overall dimensions (extension + dimension lines, arrowheads)
+  - hole feature analysis: grouped callouts ("4 X Ø8.0 THRU"), pattern locating
+    dimensions, and a fit tolerance on the main bore (Ø.. H7)
+  - GD&T: datum A + perpendicularity / position frames (sensible bracket defaults)
+  - title block (part, material, finish, qty, scale, sheet, rev, date) + numbered
+    general notes (ISO 2768-m, surface finish, break edges, do-not-scale)
+A clean multi-view DXF is also written for CAD editing / laser.
 
-Pure build123d/OpenCascade: project_to_viewport for the views, edges sampled to
-polylines so we control every coordinate and can lay down dimensions ourselves.
-Runs in a worker thread.
+Pure build123d/OpenCascade: project_to_viewport for views, edges sampled to
+polylines (full coordinate control), circles detected for hole callouts. Runs in
+a worker thread.
 """
 import os
 import datetime
 import build123d as b
 
-# (label, viewport_origin, viewport_up)
 _VIEWS = {
     "front": ((0, -1000, 0), (0, 0, 1)),
     "top":   ((0, 0, 1000),  (0, 1, 0)),
@@ -34,7 +37,6 @@ def _load_solid(path):
 
 
 def _poly(edges):
-    """Sample edges into polylines [[(x,y),...], ...] (LINE=2 pts, curves=32)."""
     out = []
     for e in edges:
         gt = str(e.geom_type)
@@ -52,16 +54,16 @@ def _poly(edges):
 
 
 def _circles(edges):
-    """Return [(cx, cy, radius), ...] for circular edges (for Ø callouts)."""
     res = []
     for e in edges:
         if str(e.geom_type).endswith("CIRCLE"):
             try:
                 c = e.arc_center
-                res.append((c.X, c.Y, e.radius))
+                res.append((round(c.X, 3), round(c.Y, 3), round(e.radius, 3)))
             except Exception:
                 pass
-    return res
+    # dedup identical circles (front+back faces project on top of each other)
+    return sorted(set(res), key=lambda c: -c[2])
 
 
 def _bbox(polys):
@@ -75,14 +77,12 @@ def _esc(s):
 
 
 def make_drawing(source_path, out_base, part_name="PART", material="PETG"):
-    """Build a dimensioned drawing sheet. Writes <out_base>.svg (+ .dxf geometry).
-    Returns dict with paths/info or {'error': ...}."""
     try:
         solid = _load_solid(source_path)
     except Exception as e:
         return {"error": f"Could not load model for drawing: {e}"}
 
-    # --- project the four views, normalize each to its own origin ---
+    # --- project views, normalize each to its own origin ---
     views = {}
     for name, (origin, up) in _VIEWS.items():
         try:
@@ -90,54 +90,49 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG"):
         except Exception as ex:
             print(f"[drawing] view '{name}' failed: {ex}", flush=True)
             continue
-        vp, hp = _poly(vis), _poly(hid)
-        circ = _circles(vis)
-        all_pts = vp + hp + [[(c[0]+c[2], c[1]), (c[0]-c[2], c[1])] for c in circ]
-        if not all_pts:
+        vp, hp, circ = _poly(vis), _poly(hid), _circles(vis)
+        allp = vp + hp + [[(c[0] + c[2], c[1]), (c[0] - c[2], c[1])] for c in circ]
+        if not allp:
             continue
-        minx, miny, maxx, maxy = _bbox(all_pts)
-        shift = lambda pls: [[(x - minx, y - miny) for (x, y) in pl] for pl in pls]
-        views[name] = {
-            "vis": shift(vp), "hid": shift(hp),
-            "circ": [(cx - minx, cy - miny, r) for (cx, cy, r) in circ],
-            "w": maxx - minx, "h": maxy - miny,
-        }
+        minx, miny, maxx, maxy = _bbox(allp)
+        sh = lambda pls: [[(x - minx, y - miny) for (x, y) in pl] for pl in pls]
+        views[name] = {"vis": sh(vp), "hid": sh(hp),
+                       "circ": [(cx - minx, cy - miny, r) for (cx, cy, r) in circ],
+                       "w": maxx - minx, "h": maxy - miny}
     if "front" not in views:
         return {"error": "Projection produced no geometry."}
 
-    # --- third-angle layout (paper mm, y up) ---
-    M = 22.0
+    # --- layout: bottom strip reserved for title block + notes ---
+    M = 16.0
+    STRIP = 60.0
     F = views["front"]
-    gap = max(F["w"], F["h"]) * 0.55 + 28.0
-    pos = {"front": (M, M)}
+    gap = max(F["w"], F["h"]) * 0.5 + 34.0
+    by0 = M + STRIP
+    pos = {"front": (M + 16, by0)}
     if "top" in views:
-        pos["top"] = (M, M + F["h"] + gap)
+        pos["top"] = (M + 16, by0 + F["h"] + gap)
     if "right" in views:
-        pos["right"] = (M + F["w"] + gap, M)
+        pos["right"] = (M + 16 + F["w"] + gap, by0)
     if "iso" in views:
-        ix = M + F["w"] + gap + (views["right"]["w"] + 20 if "right" in views else 0)
-        pos["iso"] = (ix, M + F["h"] + gap)
+        rx = views.get("right", {}).get("w", 0)
+        pos["iso"] = (M + 16 + F["w"] + gap + rx + 26, by0 + F["h"] + gap)
 
-    # collect all placed points to size the sheet
-    placed_pts = []
+    placed = []
     for name, vd in views.items():
         ox, oy = pos[name]
         for pl in vd["vis"] + vd["hid"]:
-            placed_pts.extend([(x + ox, y + oy) for (x, y) in pl])
-    pminx = min(p[0] for p in placed_pts); pmaxx = max(p[0] for p in placed_pts)
-    pminy = min(p[1] for p in placed_pts); pmaxy = max(p[1] for p in placed_pts)
+            placed.extend([(x + ox, y + oy) for (x, y) in pl])
+    pmaxx = max(p[0] for p in placed); pmaxy = max(p[1] for p in placed)
 
-    tb_w, tb_h = 110.0, 40.0          # title block
-    dim_pad = 26.0                    # room for dimension lines/text
-    PAPER_W = max(pmaxx + dim_pad + 10, pminx + tb_w) + M
-    PAPER_H = pmaxy + M + 6
-    PAPER_W = max(PAPER_W, M + F["w"] + gap + (views.get("right", {}).get("w", 0)) + tb_w + 30)
-    PAPER_H = max(PAPER_H, M + tb_h + 20 + (pmaxy - pminy))
+    PAPER_W = max(pmaxx + 40, M + 16 + F["w"] + gap + views.get("right", {}).get("w", 0) + 60) + M
+    PAPER_H = pmaxy + 24 + M
 
-    el = []  # svg elements (paper coords; flipped at emit)
+    el = []
     def Y(y): return PAPER_H - y
     def line(x1, y1, x2, y2, cls):
         el.append(f'<line x1="{x1:.2f}" y1="{Y(y1):.2f}" x2="{x2:.2f}" y2="{Y(y2):.2f}" class="{cls}"/>')
+    def rect(x, y, w, h, cls, fill="none"):
+        el.append(f'<rect x="{x:.2f}" y="{Y(y + h):.2f}" width="{w:.2f}" height="{h:.2f}" class="{cls}" fill="{fill}"/>')
     def text(x, y, s, cls="t", anchor="middle", rot=0):
         tr = f' transform="rotate({rot} {x:.2f} {Y(y):.2f})"' if rot else ""
         el.append(f'<text x="{x:.2f}" y="{Y(y):.2f}" class="{cls}" text-anchor="{anchor}"{tr}>{_esc(s)}</text>')
@@ -145,93 +140,145 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG"):
         d = " ".join(f"{x:.2f},{Y(y):.2f}" for (x, y) in pl)
         el.append(f'<polyline points="{d}" class="{cls}"/>')
 
-    # --- geometry ---
+    # geometry
     for name, vd in views.items():
         ox, oy = pos[name]
         for pl in vd["hid"]:
             poly([(x + ox, y + oy) for (x, y) in pl], "hid")
         for pl in vd["vis"]:
             poly([(x + ox, y + oy) for (x, y) in pl], "vis")
-        text(ox + vd["w"] / 2, oy - 8, name.upper(), "lbl")
+        text(ox + vd["w"] / 2, oy + vd["h"] + 6, name.upper(), "lbl")
 
-    # --- dimension helpers (arrowed) ---
-    AR = 1.8
-    def harrow(x, y, left):
-        s = 1 if left else -1
-        el.append(f'<polygon points="{x:.2f},{Y(y):.2f} {x+ s*5:.2f},{Y(y)+AR:.2f} {x+ s*5:.2f},{Y(y)-AR:.2f}" class="arr"/>')
-    def varrow(x, y, down):
-        s = 1 if down else -1
-        el.append(f'<polygon points="{x:.2f},{Y(y):.2f} {x+AR:.2f},{Y(y)+ s*5:.2f} {x-AR:.2f},{Y(y)+ s*5:.2f}" class="arr"/>')
-    def hdim(x1, x2, ybase, yoff, val):
-        yd = ybase - yoff
-        line(x1, ybase, x1, yd - 2, "ext"); line(x2, ybase, x2, yd - 2, "ext")
+    # --- dimension primitives ---
+    AR = 1.7
+    def harrow(x, y, lft):
+        s = 1 if lft else -1
+        el.append(f'<polygon points="{x:.2f},{Y(y):.2f} {x+s*4.5:.2f},{Y(y)+AR:.2f} {x+s*4.5:.2f},{Y(y)-AR:.2f}" class="arr"/>')
+    def varrow(x, y, dn):
+        s = 1 if dn else -1
+        el.append(f'<polygon points="{x:.2f},{Y(y):.2f} {x+AR:.2f},{Y(y)+s*4.5:.2f} {x-AR:.2f},{Y(y)+s*4.5:.2f}" class="arr"/>')
+    def hdim(x1, x2, ybase, yoff, val, up=False):
+        yd = ybase + yoff if up else ybase - yoff
+        line(x1, ybase, x1, yd + (1.5 if up else -1.5), "ext"); line(x2, ybase, x2, yd + (1.5 if up else -1.5), "ext")
         line(x1, yd, x2, yd, "dim"); harrow(x1, yd, True); harrow(x2, yd, False)
-        text((x1 + x2) / 2, yd + 2, f"{val:.1f}", "dim-t")
-    def vdim(y1, y2, xbase, xoff, val):
-        xd = xbase - xoff
-        line(xbase, y1, xd + 2, y1, "ext"); line(xbase, y2, xd + 2, y2, "ext")
+        text((x1 + x2) / 2, yd + 1.5, f"{val}", "dimt")
+    def vdim(y1, y2, xbase, xoff, val, right=False):
+        xd = xbase + xoff if right else xbase - xoff
+        line(xbase, y1, xd + (1.5 if right else -1.5), y1, "ext"); line(xbase, y2, xd + (1.5 if right else -1.5), y2, "ext")
         line(xd, y1, xd, y2, "dim"); varrow(xd, y1, True); varrow(xd, y2, False)
-        text(xd - 3, (y1 + y2) / 2, f"{val:.1f}", "dim-t", "middle", rot=-90)
+        text(xd + (2.5 if right else -2.5), (y1 + y2) / 2, f"{val}", "dimt", "middle", rot=-90)
+    def leader(x, y, tx, ty, s, anchor="start"):
+        line(x, y, tx, ty, "dim"); el.append(f'<circle cx="{x:.2f}" cy="{Y(y):.2f}" r="0.7" class="arr"/>')
+        text(tx + (1 if anchor == "start" else -1), ty + 1, s, "dimt", anchor)
+    def gdt(x, y, sym, tol, datum):
+        # geometric tolerance frame [sym | tol | datum]
+        cells = [sym, tol, datum]
+        cw = [5, 12, 5]; h = 5; cx = x
+        for i, (c, w) in enumerate(zip(cells, cw)):
+            rect(cx, y, w, h, "tb"); text(cx + w / 2, y + 1.4, c, "dimt"); cx += w
+    def datum_flag(x, y, letter):
+        el.append(f'<polygon points="{x:.2f},{Y(y):.2f} {x-2.2:.2f},{Y(y)-3.2:.2f} {x+2.2:.2f},{Y(y)-3.2:.2f}" class="arr"/>')
+        rect(x - 2.6, y - 8.4, 5.2, 5.2, "tb"); text(x, y - 6.8, letter, "dimt")
 
-    # overall dims: Front -> width(X) below + height(Z) left ; Top -> depth(Y) left
+    # overall dims
     fx, fy = pos["front"]
-    hdim(fx, fx + F["w"], fy, 12, F["w"])
-    vdim(fy, fy + F["h"], fx, 12, F["h"])
+    hdim(fx, fx + F["w"], fy, 11, f"{F['w']:.1f}")
+    vdim(fy, fy + F["h"], fx, 11, f"{F['h']:.1f}")
     if "top" in views:
         tx, ty = pos["top"]
-        vdim(ty, ty + views["top"]["h"], tx, 12, views["top"]["h"])
+        vdim(ty, ty + views["top"]["h"], tx, 11, f"{views['top']['h']:.1f}")
 
-    # diameter callouts: annotate circles in the view with the most of them
-    best = max(views.items(), key=lambda kv: len(kv[1]["circ"]))
-    bname, bview = best
-    ox, oy = pos[bname]
-    seen = set()
-    for (cx, cy, r) in sorted(bview["circ"], key=lambda c: -c[2]):
-        key = (round(r, 1))
-        d = 2 * r
-        # leader from circle edge outwards (up-right)
-        sx, sy = ox + cx + r * 0.7, oy + cy + r * 0.7
-        ex, ey = sx + 9, sy + 9
-        line(ox + cx, oy + cy, sx, sy, "ext")
-        line(sx, sy, ex, ey, "dim")
-        text(ex + 1, ey + 1, f"Ø{d:.1f}", "dim-t", "start")
-        if key in seen:
+    # --- hole analysis PER ortho view (each view dims its own features) ---
+    primary = max(views.items(), key=lambda kv: len(kv[1]["circ"]))[0]
+    for name in ("front", "top", "right"):
+        vd = views.get(name)
+        if not vd or not vd["circ"]:
             continue
-        seen.add(key)
+        ox, oy = pos[name]
+        circ = vd["circ"]
+        groups = {}
+        for (cx, cy, r) in circ:
+            groups.setdefault(round(2 * r, 1), []).append((cx, cy, r))
+        dias = sorted(groups.keys(), reverse=True)
+        lead_y = oy + vd["h"] + 14
+        for d in dias:
+            g = groups[d]
+            (cx, cy, r) = g[0]
+            if d == dias[0] and len(g) <= 2 and d > 12:
+                line(ox + cx - r, oy + cy, ox + cx + r, oy + cy, "dim")
+                text(ox + cx, oy + cy + 2, f"Ø{d:.1f} H7", "dimt")   # bore fit
+            else:
+                txt = f"{len(g)} X Ø{d:.1f} THRU" if len(g) > 1 else f"Ø{d:.1f} THRU"
+                leader(ox + cx + r * 0.7, oy + cy + r * 0.7, ox + cx + r * 0.7 + 12, lead_y, txt)
+                lead_y += 6
+        # locating dims (pitch + edge distance) on the primary holed view only
+        if name == primary:
+            xs = sorted({round(cx, 1) for (cx, cy, r) in circ})
+            ys = sorted({round(cy, 1) for (cx, cy, r) in circ})
+            if len(xs) >= 2:
+                hdim(ox + xs[0], ox + xs[-1], oy + vd["h"], 8, f"{xs[-1]-xs[0]:.1f}", up=True)
+                hdim(ox, ox + xs[0], oy + vd["h"], 16, f"{xs[0]:.1f}", up=True)
+            if len(ys) >= 2:
+                vdim(oy + ys[0], oy + ys[-1], ox + vd["w"], 8, f"{ys[-1]-ys[0]:.1f}", right=True)
+    circ = views[primary]["circ"]
+    ox, oy = pos[primary]
+
+    # --- GD&T + datum (sensible bracket defaults) ---
+    datum_flag(fx + 3, fy, "A")
+    if "right" in views:
+        rx, ry = pos["right"]
+        gdt(rx + views["right"]["w"] + 4, ry + views["right"]["h"] - 6, "⊥", "0.2", "A")
+    # position tolerance on the hole pattern
+    if circ and len(circ) >= 2:
+        gdt(ox, oy - 12, "⌖", "Ø0.2", "A")
 
     # --- title block (bottom-right) ---
-    bx, by = PAPER_W - M - tb_w, M
-    el.append(f'<rect x="{bx:.2f}" y="{Y(by + tb_h):.2f}" width="{tb_w:.2f}" height="{tb_h:.2f}" class="tb"/>')
-    line(bx, by + tb_h * 0.62, bx + tb_w, by + tb_h * 0.62, "tb")
-    line(bx + tb_w * 0.6, by, bx + tb_w * 0.6, by + tb_h * 0.62, "tb")
-    text(bx + 3, by + tb_h - 7, _esc(part_name)[:24].upper(), "title", "start")
+    TBW, TBH = 150.0, STRIP - 10
+    bx, by = PAPER_W - M - TBW, M
+    rect(bx, by, TBW, TBH, "tbb")
     today = datetime.date.today().isoformat()
-    rows = [(f"MATERIAL: {material.upper()}", f"DATE: {today}"),
-            ("UNITS: mm   SCALE 1:1", "DRAWN: JARVIS")]
-    for i, (lft, rgt) in enumerate(rows):
-        yy = by + tb_h * 0.42 - i * (tb_h * 0.22)
-        text(bx + 3, yy, lft, "tbt", "start")
-        text(bx + tb_w * 0.63, yy, rgt, "tbt", "start")
+    # row lines
+    r1 = by + TBH * 0.66; r2 = by + TBH * 0.34
+    line(bx, r1, bx + TBW, r1, "tb"); line(bx, r2, bx + TBW, r2, "tb")
+    line(bx + TBW * 0.62, by, bx + TBW * 0.62, by + TBH, "tb")
+    text(bx + TBW * 0.31, by + TBH * 0.78, _esc(part_name)[:28].upper(), "title")
+    text(bx + TBW * 0.81, by + TBH * 0.80, "A3", "title")
+    cells = [
+        (bx + 2, r2 + 4, f"MATERIAL: {material.upper()}", "start"),
+        (bx + 2, by + 4, "FINISH: AS-PRINTED   QTY: 1", "start"),
+        (bx + TBW * 0.64, r2 + 4, "SCALE 1:1", "start"),
+        (bx + TBW * 0.64, by + 4, f"DATE: {today}", "start"),
+        (bx + TBW * 0.64, r1 + 3, "DRAWN: JARVIS", "start"),
+        (bx + 2, r1 + 3, "THIRD ANGLE PROJECTION", "start"),
+    ]
+    for (tx, ty, s, a) in cells:
+        text(tx, ty, s, "tbt", a)
 
-    # tolerance note (above title block)
-    text(bx, by + tb_h + 10, "GENERAL TOL: ±0.2 mm  (ISO 2768-m)", "note", "start")
-    text(bx, by + tb_h + 4, "3D-PRINTED — VERIFY CRITICAL FITS", "note", "start")
+    # --- general notes (bottom-left) ---
+    notes = [
+        "DIMENSIONS IN MILLIMETERS UNLESS OTHERWISE SPECIFIED.",
+        "GENERAL TOLERANCES: ISO 2768-m  (linear ±0.2, angular ±1°).",
+        "SURFACE FINISH Ra 3.2 UNLESS NOTED.  BREAK SHARP EDGES 0.3.",
+        "3D-PRINTED PART — VERIFY CRITICAL FITS BEFORE USE.",
+        "DO NOT SCALE DRAWING.",
+    ]
+    text(M + 2, M + STRIP - 14, "NOTES:", "tbt", "start")
+    for i, n in enumerate(notes):
+        text(M + 2, M + STRIP - 20 - i * 5, f"{i+1}. {n}", "note", "start")
 
-    # --- sheet border + assemble ---
-    border = (f'<rect x="6" y="6" width="{PAPER_W-12:.2f}" height="{PAPER_H-12:.2f}" '
-              f'fill="none" stroke="#0a3a47" stroke-width="1.2"/>')
-    style = """
-    <style>
+    # --- border + assemble ---
+    border = f'<rect x="6" y="6" width="{PAPER_W-12:.2f}" height="{PAPER_H-12:.2f}" fill="none" stroke="#0a3a47" stroke-width="1.2"/>'
+    style = """<style>
       .vis{fill:none;stroke:#0b2530;stroke-width:0.6;}
       .hid{fill:none;stroke:#9bb;stroke-width:0.35;stroke-dasharray:2 1.5;}
       .dim{stroke:#1f7a8c;stroke-width:0.4;} .ext{stroke:#1f7a8c;stroke-width:0.3;}
-      .arr{fill:#1f7a8c;} .dim-t{fill:#0e5663;font:3px monospace;}
-      .lbl{fill:#1f7a8c;font:3.2px monospace;letter-spacing:1px;}
-      .tb{fill:none;stroke:#0a3a47;stroke-width:0.8;}
+      .arr{fill:#1f7a8c;stroke:none;} .dimt{fill:#0e5663;font:3px monospace;}
+      .lbl{fill:#1f7a8c;font:3.4px monospace;letter-spacing:1px;}
+      .tb{stroke:#0a3a47;stroke-width:0.5;fill:none;} .tbb{stroke:#0a3a47;stroke-width:1;fill:none;}
       .title{fill:#06323d;font:bold 5px monospace;} .tbt{fill:#0e5663;font:3px monospace;}
-      .note{fill:#0e5663;font:3px monospace;}
+      .note{fill:#0e5663;font:2.7px monospace;}
     </style>"""
-    K = 3.6
+    K = 3.4
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{PAPER_W*K:.0f}" height="{PAPER_H*K:.0f}" '
            f'viewBox="0 0 {PAPER_W:.2f} {PAPER_H:.2f}">'
            f'<rect width="{PAPER_W:.2f}" height="{PAPER_H:.2f}" fill="#f7fbfc"/>'
@@ -242,7 +289,7 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG"):
     with open(svg_path, "w", encoding="utf-8") as f:
         f.write(svg)
 
-    # --- DXF geometry (CAD-editable) ---
+    # --- DXF geometry ---
     dxf_path = out_base + ".dxf"
     try:
         ex = b.ExportDXF(unit=b.Unit.MM)
@@ -273,5 +320,5 @@ def summary_line(info):
     if info.get("error"):
         return info["error"]
     b_ = info["bbox_mm"]
-    return (f"dimensioned drawing ({', '.join(info['views'])} views, {b_[0]}x{b_[1]}x{b_[2]}mm) "
-            "with title block + ISO 2768-m tolerances, exported to SVG + DXF.")
+    return (f"SolidWorks-style drawing ({', '.join(info['views'])} views, {b_[0]}x{b_[1]}x{b_[2]}mm): "
+            "hole callouts, bore H7 fit, GD&T datum, title block + ISO 2768-m notes; SVG + DXF.")
