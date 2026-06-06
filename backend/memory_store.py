@@ -26,6 +26,8 @@ class MemoryStore:
         self.data.setdefault("preferences", {})
         self.data.setdefault("facts", [])
         self.data.setdefault("parts", [])
+        self.data.setdefault("skills", {})   # name -> {description, procedure, uses}
+        self.data.setdefault("jobs", [])     # scheduled tasks [{task, due_ts}]
 
     def _save(self):
         try:
@@ -53,6 +55,35 @@ class MemoryStore:
         self.data["parts"].append({"name": name[:120], "ts": time.time()})
         self.data["parts"] = self.data["parts"][-50:]  # cap
         self._save()
+
+    # --- Self-improving skills (learned reusable procedures) ---
+    def save_skill(self, name, description, procedure):
+        name = (name or "").strip()
+        if not name:
+            return False
+        existing = self.data["skills"].get(name, {})
+        self.data["skills"][name] = {
+            "description": (description or "").strip(),
+            "procedure": (procedure or "").strip(),
+            "uses": existing.get("uses", 0) + 1,
+        }
+        self._save()
+        return True
+
+    # --- Scheduled jobs (cron) ---
+    def add_job(self, task, due_ts):
+        self.data["jobs"].append({"task": (task or "").strip(), "due_ts": float(due_ts)})
+        self._save()
+
+    def pop_due_jobs(self, now_ts):
+        due = [j for j in self.data["jobs"] if j.get("due_ts", 0) <= now_ts]
+        if due:
+            self.data["jobs"] = [j for j in self.data["jobs"] if j.get("due_ts", 0) > now_ts]
+            self._save()
+        return due
+
+    def get_jobs(self):
+        return list(self.data.get("jobs", []))
 
     def _all_text(self):
         return " ".join(self.data.get("facts", []) +
@@ -88,4 +119,9 @@ class MemoryStore:
         if parts:
             names = [p.get("name", "?") for p in parts[-8:]]
             lines.append("Recently designed parts: " + ", ".join(names))
+        skills = self.data.get("skills", {})
+        if skills:
+            lines.append("Learned skills (reuse when relevant):")
+            for n, s in list(skills.items())[-10:]:
+                lines.append(f"  - {n}: {s.get('description', '')}")
         return "\n".join(lines) if lines else ""

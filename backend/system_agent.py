@@ -109,6 +109,22 @@ class SystemAgent:
         img.save(buf, format="JPEG", quality=80)
         return buf.getvalue()
 
+    async def spawn_subagent(self, task: str) -> str:
+        """Delegate a self-contained task to an isolated Claude sub-agent and return its result."""
+        task = (task or "").strip()
+        if not task:
+            return "No task given for the sub-agent."
+        try:
+            resp = await self.client.messages.create(
+                model=self.vision_model, max_tokens=1500,
+                system=("You are a focused sub-agent working for JARVIS. Complete the delegated task "
+                        "thoroughly and concisely, then return only the result/answer."),
+                messages=[{"role": "user", "content": task}],
+            )
+            return security.redact("".join(b.text for b in resp.content if b.type == "text").strip())
+        except Exception as e:
+            return f"Sub-agent failed: {e}"
+
     async def analyze_document(self, data_bytes: bytes, mime: str = "", question: str = "") -> str:
         """Analyse an uploaded document (PDF/image/text) with Claude. Returns a
         concise engineering-relevant summary JARVIS can speak and reason over."""

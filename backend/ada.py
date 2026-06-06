@@ -224,7 +224,29 @@ look_at_camera_tool = {
         "question": {"type": "STRING", "description": "What to identify or answer about the camera view (optional)."}}}
 }
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool] + tools_list[0]['function_declarations'][1:]}]
+save_skill_tool = {
+    "name": "save_skill",
+    "description": "Save a reusable skill/procedure you've learned so you can reuse and improve it later (Hermes-style self-improving skills). Use after figuring out a multi-step approach worth keeping (e.g. 'design a parametric enclosure', 'prep a model for printing').",
+    "parameters": {"type": "OBJECT", "properties": {
+        "name": {"type": "STRING", "description": "Short skill name."},
+        "description": {"type": "STRING", "description": "One line: what the skill does / when to use it."},
+        "procedure": {"type": "STRING", "description": "The step-by-step procedure to follow."}}, "required": ["name", "description", "procedure"]}
+}
+schedule_task_tool = {
+    "name": "schedule_task",
+    "description": "Schedule a task to run later, unattended (Hermes-style cron). When it's due, you'll be prompted to carry it out automatically. Use for reminders or recurring checks ('in 30 minutes check the print', 'remind me to order M3 bolts').",
+    "parameters": {"type": "OBJECT", "properties": {
+        "task": {"type": "STRING", "description": "What to do when the task is due."},
+        "minutes_from_now": {"type": "NUMBER", "description": "Delay in minutes before the task runs."}}, "required": ["task", "minutes_from_now"]}
+}
+spawn_subagent_tool = {
+    "name": "spawn_subagent",
+    "description": "Delegate a self-contained sub-task to an isolated sub-agent and get its result back (Hermes-style parallel subagents). Use for research, analysis, or a focused side-computation while you continue.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "task": {"type": "STRING", "description": "The self-contained task for the sub-agent."}}, "required": ["task"]}
+}
+
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -251,6 +273,13 @@ config = types.LiveConnectConfig(
         "plan in one short sentence and proceed, only pausing for genuinely destructive system actions. "
         "You can also control the computer (launch_app, run_command, open_path), read the screen "
         "(analyze_screen), and remember things (remember) — use them when they help the task. "
+        "ADVANCED CAPABILITIES: when you work out a reusable multi-step procedure worth keeping, "
+        "save it with save_skill so you can reuse and refine it later. Use schedule_task to set "
+        "reminders or deferred checks that should fire unattended. Use spawn_subagent to delegate a "
+        "focused side-task (research, analysis) and fold its result back in. "
+        "SECURITY: every sensitive access still goes through the same guardrails — protected paths, "
+        "the command blocklist, and secret redaction apply to you AND to anything a sub-agent does; "
+        "you cannot bypass them, and destructive system actions still require the Sir's confirmation. "
         "Never refer to yourself as 'Ada'; your name is JARVIS."
     ),
     tools=tools,
@@ -305,6 +334,7 @@ class AudioLoop:
         self.use_elevenlabs = self.voice.enabled
         self._voice_down = False      # set if ElevenLabs runs out of quota -> fall back to native Gemini voice
         self._tts_pending = ""        # buffers streaming text until a full sentence is ready
+        self._spoke_first_chunk = False  # low-latency: flush first clause early, once per turn
         self._speech_queue = None     # queue of sentences for the single serialized speech worker
         self._speech_gen = 0          # bumped on interruption to cancel queued/in-flight speech
         self._speaking_until = 0.0    # epoch time playback will finish — half-duplex mic gate (anti-echo)
@@ -404,6 +434,7 @@ class AudioLoop:
         try:
             self._speech_gen += 1  # invalidate current + queued speech
             self._tts_pending = ""
+            self._spoke_first_chunk = False
             self._speaking_until = 0.0  # reopen mic immediately
             # Drop any sentences waiting to be spoken
             if self._speech_queue is not None:
@@ -466,6 +497,7 @@ class AudioLoop:
             if self._tts_pending.strip():
                 self.enqueue_speech(self._tts_pending)
             self._tts_pending = ""
+            self._spoke_first_chunk = False  # reset for next turn
             return
         # Split on sentence terminators; keep the trailing partial sentence buffered.
         parts = re.split(r'(?<=[.!?])\s+', self._tts_pending)
@@ -473,6 +505,14 @@ class AudioLoop:
             for p in parts[:-1]:
                 self.enqueue_speech(p)
             self._tts_pending = parts[-1]
+        # Low-latency start: if the first segment is getting long with no terminator,
+        # flush it at a clause boundary (comma) so JARVIS starts speaking sooner.
+        if not self._spoke_first_chunk and len(self._tts_pending) > 45 and "," in self._tts_pending:
+            head, _, tail = self._tts_pending.rpartition(",")
+            if len(head.strip()) >= 20:
+                self.enqueue_speech(head + ",")
+                self._tts_pending = tail
+                self._spoke_first_chunk = True
 
     async def _speech_worker(self):
         """Single consumer: synthesizes queued sentences one at a time so utterances
@@ -515,6 +555,36 @@ class AudioLoop:
                                                "text": "ElevenLabs credits exhausted — switching to Gemini's native voice."})
             except Exception as e:
                 print(f"[VOICE] speech_worker error: {type(e).__name__}: {e}", flush=True)
+
+    async def _scheduler_worker(self):
+        """Hermes-style cron: poll the memory store for due scheduled tasks and inject
+        each into the live session so JARVIS carries it out unattended. Runs for the
+        lifetime of the session as a TaskGroup member."""
+        if not getattr(self, "memory", None):
+            return
+        while True:
+            try:
+                await asyncio.sleep(15)
+                if not self.session:
+                    continue
+                due = self.memory.pop_due_jobs(time.time())
+                for job in due:
+                    task = (job.get("task") or "").strip()
+                    if not task:
+                        continue
+                    print(f"[CRON] Due task firing: {task[:80]!r}", flush=True)
+                    if self.on_transcription:
+                        self.on_transcription({"sender": "System",
+                                               "text": f"⏰ Scheduled task is due: {task}"})
+                    await self.session.send(
+                        input=("System Notification: A scheduled task you set is now due. "
+                               f"Carry it out now, Sir: {task}"),
+                        end_of_turn=True,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"[CRON] scheduler error: {type(e).__name__}: {e}", flush=True)
 
     async def send_frame(self, frame_data):
         # Update the latest frame payload
@@ -563,7 +633,7 @@ class AudioLoop:
         """Push-to-talk released: flush buffered mic audio, then mark turn end so
         Gemini finalizes and replies."""
         if self.out_queue is not None:
-            for _ in range(12):  # let buffered mic chunks drain (~0.24s max)
+            for _ in range(5):  # let buffered mic chunks drain (~0.1s max)
                 if self.out_queue.empty():
                     break
                 await asyncio.sleep(0.02)
@@ -979,13 +1049,14 @@ class AudioLoop:
                         print("The tool was called")
                         function_responses = []
                         for fc in response.tool_call.function_calls:
-                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera"]:
+                            if fc.name in ["generate_cad", "run_web_agent", "write_file", "read_directory", "read_file", "create_project", "switch_project", "list_projects", "list_smart_devices", "control_light", "discover_printers", "print_stl", "get_print_status", "iterate_cad", "remember", "launch_app", "run_command", "open_path", "analyze_screen", "look_at_camera", "save_skill", "schedule_task", "spawn_subagent"]:
                                 prompt = fc.args.get("prompt", "") # Prompt is not present for all tools
 
                                 # Safety: ALWAYS confirm destructive/system actions, regardless of
                                 # settings; auto-allow read-only ones; others use the settings dict.
                                 _DANGEROUS = {"run_command", "launch_app", "open_path", "write_file"}
-                                _READONLY = {"analyze_screen", "remember", "look_at_camera"}
+                                _READONLY = {"analyze_screen", "remember", "look_at_camera",
+                                             "save_skill", "schedule_task", "spawn_subagent"}
                                 if fc.name in _DANGEROUS:
                                     confirmation_required = True
                                 elif fc.name in _READONLY:
@@ -1432,6 +1503,32 @@ class AudioLoop:
                                             result_str = f"I couldn't read the camera frame, Sir: {e}"
                                     function_responses.append(types.FunctionResponse(
                                         id=fc.id, name=fc.name, response={"result": result_str}))
+
+                                elif fc.name == "save_skill":
+                                    nm = fc.args.get("name", ""); desc = fc.args.get("description", ""); proc = fc.args.get("procedure", "")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'save_skill' name='{nm}'")
+                                    ok = self.memory.save_skill(nm, desc, proc) if getattr(self, "memory", None) else False
+                                    result_str = (f"Skill '{nm}' saved and ready to reuse, Sir." if ok else "Could not save the skill.")
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
+
+                                elif fc.name == "schedule_task":
+                                    task = fc.args.get("task", ""); mins = float(fc.args.get("minutes_from_now", 0) or 0)
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'schedule_task' in {mins}min: '{task}'")
+                                    if getattr(self, "memory", None) and task and mins >= 0:
+                                        self.memory.add_job(task, time.time() + mins * 60)
+                                        result_str = f"Scheduled, Sir — I'll carry that out in {int(mins)} minute(s)."
+                                    else:
+                                        result_str = "I couldn't schedule that, Sir."
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
+
+                                elif fc.name == "spawn_subagent":
+                                    task = fc.args.get("task", "")
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'spawn_subagent' task='{task[:60]}'")
+                                    result_str = await self.system_agent.spawn_subagent(task)
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
                         if function_responses:
                             await self.session.send_tool_response(function_responses=function_responses)
                 
@@ -1529,6 +1626,8 @@ class AudioLoop:
                     tg.create_task(self.play_audio())
                     if self.use_elevenlabs:
                         tg.create_task(self._speech_worker())
+                    # Hermes-style cron: fire scheduled tasks into the live session.
+                    tg.create_task(self._scheduler_worker())
 
                     # Handle Startup vs Reconnect Logic
                     if not is_reconnect:

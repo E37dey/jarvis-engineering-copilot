@@ -101,6 +101,17 @@ QUALITY / FINISH (make parts look professionally engineered)
     try: fillet(part.edges().filter_by(Axis.Z), radius=1)
     except Exception: pass
 
+ENGINEERING KNOWLEDGE (apply these real-world standards)
+- FDM tolerances: clearance/free fit ~0.4mm gap; sliding fit ~0.25mm; press fit ~0.1mm.
+- Metric clearance (through) holes: M3=3.4, M4=4.5, M5=5.5, M6=6.6 mm.
+- Heat-set insert holes (brass): M3≈4.0, M4≈5.6, M5≈6.4 mm diameter.
+- Hex nut across-flats: M3=5.5, M4=7, M5=8, M6=10 mm (use RegularPolygon radius = AF/√3).
+- Min printable wall ≈ 1.2mm (3 perimeters @0.4mm nozzle); avoid <0.8mm.
+- Overhangs >45° need support — prefer chamfers over horizontal overhangs.
+- Anisotropy: FDM parts are weak along layer lines; orient so the main load is in-plane,
+  and add fillets/gussets at stressed corners (re-entrant corners crack).
+- Add a small 0.4-0.6mm chamfer to bottom edges to counter elephant-foot.
+
 EXAMPLE 1 - hex nut (M10):
 from build123d import *
 with BuildPart() as part:

@@ -16,6 +16,14 @@ projects/
 output.stl
 cad_outputs/
 
+# JARVIS runtime state & local test artifacts (may contain user data)
+jarvis_memory.json
+backend/jarvis_memory.json
+backend/*.wav
+backend/*.mp3
+backend/test_*.jpg
+backend/voice_e2e_test.py
+
 # Node.js
 node_modules/
 dist/
