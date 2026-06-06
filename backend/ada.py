@@ -251,6 +251,7 @@ class AudioLoop:
         self._tts_pending = ""        # buffers streaming text until a full sentence is ready
         self._speech_queue = None     # queue of sentences for the single serialized speech worker
         self._speech_gen = 0          # bumped on interruption to cancel queued/in-flight speech
+        self._speaking_until = 0.0    # epoch time playback will finish — half-duplex mic gate (anti-echo)
 
         self.audio_in_queue = None
         self.out_queue = None
@@ -339,6 +340,7 @@ class AudioLoop:
         try:
             self._speech_gen += 1  # invalidate current + queued speech
             self._tts_pending = ""
+            self._speaking_until = 0.0  # reopen mic immediately
             # Drop any sentences waiting to be spoken
             if self._speech_queue is not None:
                 while not self._speech_queue.empty():
@@ -383,6 +385,14 @@ class AudioLoop:
         never overlap. ElevenLabs streams odd-length HTTP chunks; we carry the stray
         byte and emit 2-byte-aligned ~4KB blocks (else samples shift -> white noise)."""
         BLOCK = 4096  # ~85 ms at 24kHz/16-bit mono
+
+        def emit(block):
+            # Enqueue PCM and extend the half-duplex window by its real duration.
+            self.audio_in_queue.put_nowait(block)
+            dur = (len(block) // 2) / RECEIVE_SAMPLE_RATE
+            now = time.time()
+            self._speaking_until = (self._speaking_until if self._speaking_until > now else now) + dur
+
         while True:
             text = await self._speech_queue.get()
             if not text or not text.strip():
@@ -396,12 +406,12 @@ class AudioLoop:
                         break  # interrupted
                     buf.extend(chunk)
                     while len(buf) >= BLOCK:
-                        self.audio_in_queue.put_nowait(bytes(buf[:BLOCK]))
+                        emit(bytes(buf[:BLOCK]))
                         del buf[:BLOCK]
                 if gen == self._speech_gen:
                     tail = len(buf) - (len(buf) % 2)
                     if tail:
-                        self.audio_in_queue.put_nowait(bytes(buf[:tail]))
+                        emit(bytes(buf[:tail]))
             except Exception as e:
                 print(f"[VOICE] speech_worker error: {type(e).__name__}: {e}", flush=True)
 
@@ -495,9 +505,12 @@ class AudioLoop:
 
             try:
                 data = await asyncio.to_thread(self.audio_stream.read, CHUNK_SIZE, **kwargs)
-                
-                # 1. Send Audio
-                if self.out_queue:
+
+                # 1. Send Audio — HALF-DUPLEX: while JARVIS is speaking (plus a short
+                # tail), suppress the mic so the speakers don't echo back into Gemini
+                # and make JARVIS interrupt/loop on himself.
+                jarvis_speaking = self.use_elevenlabs and (time.time() < self._speaking_until + 0.35)
+                if self.out_queue and not jarvis_speaking:
                     await self.out_queue.put({"data": data, "mime_type": "audio/pcm"})
                 
                 # 2. VAD Logic for Video

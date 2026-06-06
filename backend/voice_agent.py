@@ -33,7 +33,9 @@ class JarvisVoice:
         """Async generator yielding raw PCM (24kHz, 16-bit mono) chunks for `text`."""
         if not self.enabled or not text or not text.strip():
             return
-        url = f"{ELEVEN_BASE}/text-to-speech/{self.voice_id}/stream?output_format=pcm_24000"
+        # optimize_streaming_latency trades a little quality for faster first audio.
+        url = (f"{ELEVEN_BASE}/text-to-speech/{self.voice_id}/stream"
+               f"?output_format=pcm_24000&optimize_streaming_latency=2")
         payload = {
             "text": text.strip(),
             "model_id": self.model_id,
