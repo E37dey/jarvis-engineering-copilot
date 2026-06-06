@@ -1,9 +1,12 @@
 import os
 import json
 import asyncio
+import re
+import base64
+import subprocess
+import sys
 from datetime import datetime
-from google import genai
-from google.genai import types
+import anthropic
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 from typing import List, Optional
@@ -12,14 +15,43 @@ load_dotenv()
 
 class CadAgent:
     def __init__(self, on_thought=None, on_status=None):
-        self.client = genai.Client(http_options={"api_version": "v1beta"}, api_key=os.getenv("GEMINI_API_KEY"))
-        # gemini-2.5-flash works on free tier (gemini-3-pro is limit:0 -> 429).
-        # Override with GEMINI_CAD_MODEL if you have a paid key.
-        self.model = os.getenv("GEMINI_CAD_MODEL", "gemini-2.5-flash")
-        self.on_thought = on_thought  # Callback for streaming thoughts 
+        # Claude writes build123d code far more reliably than small models.
+        self.client = anthropic.AsyncAnthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+        self.model = os.getenv("CLAUDE_CAD_MODEL", "claude-opus-4-8")
+        self.on_thought = on_thought  # Callback for streaming thoughts
         self.on_status = on_status  # Callback for retry status info
-        
-        self.system_instruction = """
+
+    async def _stream_script(self, current_prompt, attempt, max_retries):
+        """Stream a build123d script from Claude, forwarding thinking to on_thought.
+        Returns the raw text, or None on a transient error (caller should retry)."""
+        raw_content = ""
+        try:
+            async with self.client.messages.stream(
+                model=self.model,
+                max_tokens=8000,
+                system=self.system_instruction,
+                thinking={"type": "adaptive", "display": "summarized"},
+                messages=[{"role": "user", "content": current_prompt}],
+            ) as stream:
+                async for event in stream:
+                    if event.type == "content_block_delta":
+                        d = event.delta
+                        if d.type == "thinking_delta" and self.on_thought:
+                            self.on_thought(d.thinking)
+                        elif d.type == "text_delta":
+                            raw_content += d.text
+            return raw_content
+        except (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIStatusError) as e:
+            wait = 5 * (attempt + 1)
+            print(f"[CadAgent DEBUG] [WAIT] Transient API error, retrying in {wait}s: {str(e)[:90]}", flush=True)
+            if self.on_status:
+                self.on_status({"status": "retrying", "attempt": attempt + 1,
+                                "max_attempts": max_retries, "error": "Model busy, retrying…"})
+            await asyncio.sleep(wait)
+            return None
+
+    # Class-level build123d cheat-sheet (shared by generate + iterate).
+    system_instruction = """
 You are a precise 3D CAD engineer writing build123d (Python) code in BUILDER mode.
 Return the script inside a single ```python ... ``` code block (no other prose).
 Dimensions in millimeters.
@@ -127,43 +159,10 @@ export_stl(result_part, 'output.stl')
                     }
                     self.on_status(status_info)
                 
-                # 1. Ask Gemini for the code with streaming and thinking.
-                # Transient server errors (429 rate limit / 503 high demand) are common
-                # on the free tier — back off and retry instead of failing the whole job.
-                raw_content = ""
-                try:
-                    stream = await self.client.aio.models.generate_content_stream(
-                        model=self.model,
-                        contents=current_prompt,
-                        config=types.GenerateContentConfig(
-                            system_instruction=self.system_instruction,
-                            temperature=1.0,
-                            thinking_config=types.ThinkingConfig(include_thoughts=True)
-                        )
-                    )
-                    # NOTE: the API call actually executes during iteration, so the
-                    # transient-error handling must wrap the async-for too.
-                    async for chunk in stream:
-                        if chunk.candidates and chunk.candidates[0].content and chunk.candidates[0].content.parts:
-                            for part in chunk.candidates[0].content.parts:
-                                if not part.text:
-                                    continue
-                                elif part.thought:
-                                    if self.on_thought:
-                                        self.on_thought(part.text)
-                                else:
-                                    raw_content += part.text
-                except Exception as api_err:
-                    msg = str(api_err)
-                    if ("429" in msg or "503" in msg or "RESOURCE_EXHAUSTED" in msg or "UNAVAILABLE" in msg):
-                        wait = 6 * (attempt + 1)
-                        print(f"[CadAgent DEBUG] [WAIT] Transient API error, retrying in {wait}s: {msg[:90]}")
-                        if self.on_status:
-                            self.on_status({"status": "retrying", "attempt": attempt + 1,
-                                            "max_attempts": max_retries, "error": "Model busy, retrying…"})
-                        await asyncio.sleep(wait)
-                        continue
-                    raise
+                # 1. Ask Claude for the build123d script (streams thinking to UI).
+                raw_content = await self._stream_script(current_prompt, attempt, max_retries)
+                if raw_content is None:
+                    continue  # transient error; already backed off
                 
                 if not raw_content:
                     print("[CadAgent DEBUG] [ERR] Empty response from model.")
@@ -364,43 +363,10 @@ Ensure you still export to 'output.stl'.
                     }
                     self.on_status(status_info)
                 
-                # 1. Ask Gemini for the code with streaming and thinking.
-                # Transient server errors (429 rate limit / 503 high demand) are common
-                # on the free tier — back off and retry instead of failing the whole job.
-                raw_content = ""
-                try:
-                    stream = await self.client.aio.models.generate_content_stream(
-                        model=self.model,
-                        contents=current_prompt,
-                        config=types.GenerateContentConfig(
-                            system_instruction=self.system_instruction,
-                            temperature=1.0,
-                            thinking_config=types.ThinkingConfig(include_thoughts=True)
-                        )
-                    )
-                    # NOTE: the API call actually executes during iteration, so the
-                    # transient-error handling must wrap the async-for too.
-                    async for chunk in stream:
-                        if chunk.candidates and chunk.candidates[0].content and chunk.candidates[0].content.parts:
-                            for part in chunk.candidates[0].content.parts:
-                                if not part.text:
-                                    continue
-                                elif part.thought:
-                                    if self.on_thought:
-                                        self.on_thought(part.text)
-                                else:
-                                    raw_content += part.text
-                except Exception as api_err:
-                    msg = str(api_err)
-                    if ("429" in msg or "503" in msg or "RESOURCE_EXHAUSTED" in msg or "UNAVAILABLE" in msg):
-                        wait = 6 * (attempt + 1)
-                        print(f"[CadAgent DEBUG] [WAIT] Transient API error, retrying in {wait}s: {msg[:90]}")
-                        if self.on_status:
-                            self.on_status({"status": "retrying", "attempt": attempt + 1,
-                                            "max_attempts": max_retries, "error": "Model busy, retrying…"})
-                        await asyncio.sleep(wait)
-                        continue
-                    raise
+                # 1. Ask Claude for the build123d script (streams thinking to UI).
+                raw_content = await self._stream_script(current_prompt, attempt, max_retries)
+                if raw_content is None:
+                    continue  # transient error; already backed off
                 
                 if not raw_content:
                     print("[CadAgent DEBUG] [ERR] Empty response from model.")

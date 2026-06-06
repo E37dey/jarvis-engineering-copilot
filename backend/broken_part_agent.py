@@ -1,19 +1,18 @@
 """
 BrokenPartAgent — JARVIS's mechanical diagnosis of a photographed part.
 
-Given an image (and optional user note), it asks Gemini Vision to identify the
-part, assess the damage, and decide the smartest fix path:
+Uses Claude (Anthropic) vision + structured output. Given an image (and optional
+note), it identifies the part, assesses the damage, and decides the fix path:
   - advice       : a verbal fix (glue, clamp, replace hardware) — no model needed
   - repair_aid   : design a small printable helper (splint/bracket/clamp/adapter)
   - replacement  : reconstruct the whole part for reprinting
 
-When a CAD model is warranted it returns a `cad_prompt` that the existing
-CadAgent (build123d) turns into an STL.
+When a CAD model is warranted it returns a `cad_prompt` that the CadAgent
+(build123d) turns into an STL.
 """
 import os
-import json
-from google import genai
-from google.genai import types
+import base64
+import anthropic
 from pydantic import BaseModel
 from typing import List, Optional
 from dotenv import load_dotenv
@@ -32,46 +31,47 @@ class Diagnosis(BaseModel):
     cad_prompt: Optional[str] = None   # build123d description, or null for advice-only
 
 
+SYSTEM = (
+    "You are JARVIS, a meticulous mechanical engineer assisting with repair and 3D printing. "
+    "Analyse the photographed component and diagnose it for the user (address them as 'Sir'). "
+    "Decide the smartest fix approach: 'advice' (trivial fix, no print — glue/clamp/replace a "
+    "fastener), 'repair_aid' (design a small PRINTABLE helper: splint, bracket, clamp, adapter, "
+    "gusset), or 'replacement' (reprint the whole part). "
+    "If a print is warranted, write 'cad_prompt' as a precise, self-contained description for a "
+    "build123d CAD engineer with concrete mm dimensions and geometry (assume reasonable sizes if "
+    "unknown and say so). Otherwise set cad_prompt to null. "
+    "Keep 'spoken_summary' to 1-2 concise, composed sentences as JARVIS would say them."
+)
+
+
 class BrokenPartAgent:
     def __init__(self, on_status=None):
-        self.client = genai.Client(http_options={"api_version": "v1beta"}, api_key=os.getenv("GEMINI_API_KEY"))
-        # gemini-2.5-flash: multimodal + structured output, available on free tier
-        # (gemini-3-pro is limit:0 on free tier -> 429). Override via GEMINI_VISION_MODEL.
-        self.model = os.getenv("GEMINI_VISION_MODEL", "gemini-2.5-flash")
+        self.client = anthropic.AsyncAnthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+        self.model = os.getenv("CLAUDE_VISION_MODEL", "claude-opus-4-8")
         self.on_status = on_status
 
     async def diagnose(self, image_bytes: bytes, user_note: str = "") -> Optional[Diagnosis]:
-        note = f"\nUser note: {user_note}" if user_note else ""
-        prompt = (
-            "You are JARVIS, a meticulous mechanical engineer assisting with repair and 3D printing. "
-            "Analyse the photographed component and diagnose it for the user (address them as 'Sir').\n"
-            "Decide the smartest fix approach:\n"
-            "- 'advice': trivial fix with no print needed (e.g. glue + clamp, tighten, replace a standard fastener).\n"
-            "- 'repair_aid': design a small PRINTABLE helper that mends/reinforces it (splint, bracket, clamp, adapter, gusset).\n"
-            "- 'replacement': the part should be reprinted whole.\n"
-            "If a print is warranted, write 'cad_prompt' as a precise, self-contained description for a build123d CAD engineer "
-            "(give concrete mm dimensions and geometry; assume reasonable sizes if unknown and say so). Otherwise set cad_prompt to null.\n"
-            "Keep 'spoken_summary' to 1-2 concise, composed sentences as JARVIS would say them."
-            f"{note}"
-        )
+        note = f"\n\nUser note: {user_note}" if user_note else ""
+        b64 = base64.standard_b64encode(image_bytes).decode("utf-8")
         try:
             if self.on_status:
                 self.on_status("analyzing")
-            resp = self.client.models.generate_content(
+            resp = await self.client.messages.parse(
                 model=self.model,
-                contents=[
-                    types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
-                    prompt,
-                ],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=Diagnosis,
-                ),
+                max_tokens=4000,
+                thinking={"type": "adaptive"},
+                system=SYSTEM,
+                messages=[{
+                    "role": "user",
+                    "content": [
+                        {"type": "image", "source": {
+                            "type": "base64", "media_type": "image/jpeg", "data": b64}},
+                        {"type": "text", "text": "Diagnose this component." + note},
+                    ],
+                }],
+                output_format=Diagnosis,
             )
-            # SDK parses into the schema when response_schema is a pydantic model
-            if getattr(resp, "parsed", None):
-                return resp.parsed
-            return Diagnosis(**json.loads(resp.text))
+            return resp.parsed_output  # validated Diagnosis, or None on refusal
         except Exception as e:
             print(f"[BrokenPart] diagnose error: {type(e).__name__}: {e}", flush=True)
             if self.on_status:

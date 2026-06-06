@@ -22,3 +22,6 @@ python-dotenv
 mediapipe
 # CAD Generation
 build123d
+
+# Claude API (CAD generation + part diagnosis)
+anthropic
