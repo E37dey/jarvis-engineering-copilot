@@ -19,7 +19,6 @@ import JarvisBoot from './components/JarvisBoot';
 import JarvisHud from './components/JarvisHud';
 import JarvisTelemetry from './components/JarvisTelemetry';
 import JarvisDashboard from './components/JarvisDashboard';
-import JarvisHologram from './components/JarvisHologram';
 import DiagnosisPanel from './components/DiagnosisPanel';
 import MemoryPanel from './components/MemoryPanel';
 import PrintReadinessPanel from './components/PrintReadinessPanel';
@@ -1492,9 +1491,8 @@ function App() {
             {/* JARVIS cinematic boot sequence (covers the screen, then dissolves) */}
             {booting && <JarvisBoot onComplete={() => setBooting(false)} />}
 
-            {/* LIVE cockpit: ambient HUD + cropped figure hologram + live panels */}
+            {/* LIVE cockpit: ambient HUD + live panels (no background image) */}
             <JarvisHud />
-            <JarvisHologram />
             <JarvisDashboard
                 fps={fps}
                 status={status}

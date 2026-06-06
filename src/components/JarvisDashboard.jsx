@@ -12,6 +12,8 @@ import React, { useEffect, useRef, useState } from 'react';
 
 let os = null;
 try { os = window.require ? window.require('os') : null; } catch (e) { os = null; }
+let fs = null;
+try { fs = window.require ? window.require('fs') : null; } catch (e) { fs = null; }
 
 /* ---------- tiny animation hooks ---------- */
 // Smooth random walk bounded to [min,max]; returns a live number.
@@ -185,6 +187,7 @@ function JarvisDashboard({ fps = 0, status = '', isConnected = false, isTalking 
     const [uptime, setUptime] = useState(0);
     const [clock, setClock] = useState('--:--:--');
     const [date, setDate] = useState('');
+    const [disk, setDisk] = useState(0);
     const lastCpu = useRef(null); const lastT = useRef(null);
 
     useEffect(() => {
@@ -210,12 +213,22 @@ function JarvisDashboard({ fps = 0, status = '', isConnected = false, isTalking 
         };
         tick();
         const id = setInterval(tick, 1000);
-        return () => clearInterval(id);
+        // Real disk usage (changes slowly) — sample every 15s via fs.statfs.
+        const readDisk = () => {
+            if (!fs || !fs.statfs) return;
+            try {
+                fs.statfs(os && os.platform() === 'win32' ? 'C:/' : '/', (err, s) => {
+                    if (!err && s && s.blocks) setDisk(((s.blocks - s.bfree) / s.blocks) * 100);
+                });
+            } catch (e) { /* noop */ }
+        };
+        readDisk();
+        const diskId = setInterval(readDisk, 15000);
+        return () => { clearInterval(id); clearInterval(diskId); };
     }, []);
 
-    // thematic telemetry
+    // thematic telemetry (no sensor available — smooth random walk)
     const gpu = useDrift(46, { min: 12, max: 96, step: 6 });
-    const disk = useDrift(63, { min: 40, max: 88, step: 2, ms: 3000 });
     const swap = useDrift(28, { min: 8, max: 55, step: 3, ms: 2500 });
     const hr = useDrift(78, { min: 64, max: 96, step: 3, ms: 1400 });
     const temp = useDrift(36.7, { min: 36.3, max: 37.2, step: 0.15, ms: 4000 });
