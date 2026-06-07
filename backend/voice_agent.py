@@ -8,10 +8,32 @@ streaming raw PCM (24 kHz, 16-bit mono) so it drops straight into the existing
 pyaudio playback queue (RECEIVE_SAMPLE_RATE = 24000, paInt16).
 """
 import os
+import re
 import asyncio
 import httpx
 
 ELEVEN_BASE = "https://api.elevenlabs.io/v1"
+
+
+def _normalize_for_speech(text):
+    """Expand engineering notation into words so the TTS reads it naturally instead
+    of garbling it (e.g. '80x50x5mm' -> '80 by 50 by 5 millimeters'). Affects only
+    the SPOKEN audio, never the on-screen text."""
+    t = text
+    # Dimension chains: 80x50x5 -> "80 by 50 by 5" (run a few times for A x B x C)
+    for _ in range(4):
+        t = re.sub(r'(\d(?:\.\d+)?)\s*[x×]\s*(\d(?:\.\d+)?)', r'\1 by \2', t)
+    t = t.replace('Ø', 'diameter ').replace('⌀', 'diameter ').replace('×', ' by ')
+    t = t.replace('°', ' degrees').replace('±', ' plus or minus ')
+    # Units immediately after a number -> spoken words
+    t = re.sub(r'(\d(?:\.\d+)?)\s*mm\b', r'\1 millimeters', t, flags=re.IGNORECASE)
+    t = re.sub(r'(\d(?:\.\d+)?)\s*cm\b', r'\1 centimeters', t, flags=re.IGNORECASE)
+    t = re.sub(r'(\d(?:\.\d+)?)\s*kg\b', r'\1 kilograms', t, flags=re.IGNORECASE)
+    t = re.sub(r'(\d(?:\.\d+)?)\s*g\b', r'\1 grams', t)
+    t = re.sub(r'(\d(?:\.\d+)?)\s*N\b', r'\1 newtons', t)
+    t = re.sub(r'(\d(?:\.\d+)?)\s*mph\b', r'\1 miles per hour', t, flags=re.IGNORECASE)
+    t = re.sub(r'(\d(?:\.\d+)?)\s*Nm\b', r'\1 newton meters', t)
+    return t
 
 # Default premade voice: "Daniel" — British, deep, authoritative. A good JARVIS.
 DEFAULT_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"
@@ -40,7 +62,7 @@ class JarvisVoice:
         url = (f"{ELEVEN_BASE}/text-to-speech/{self.voice_id}/stream"
                f"?output_format=pcm_24000&optimize_streaming_latency=3")
         payload = {
-            "text": text.strip(),
+            "text": _normalize_for_speech(text.strip()),
             "model_id": self.model_id,
             "voice_settings": {
                 "stability": 0.45,        # a touch of expressiveness, still composed

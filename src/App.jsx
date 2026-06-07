@@ -76,6 +76,7 @@ function App() {
     const [showKasaWindow, setShowKasaWindow] = useState(false);
     const [showPrinterWindow, setShowPrinterWindow] = useState(false);
     const [showCadWindow, setShowCadWindow] = useState(false);
+    const [cadMaximized, setCadMaximized] = useState(false);
     const [showBrowserWindow, setShowBrowserWindow] = useState(false);
 
     // Printing workflow status (for top toolbar display)
@@ -1703,7 +1704,11 @@ function App() {
                         backdrop-blur-xl bg-black/40 border border-white/10 shadow-2xl overflow-hidden rounded-2xl
                         ${activeDragElement === 'cad' ? 'ring-2 ring-green-500 bg-green-500/10' : ''}
                     `}
-                        style={{
+                        style={cadMaximized ? {
+                            left: 0, top: 0, transform: 'none',
+                            width: '100vw', height: '100vh',
+                            pointerEvents: 'auto', zIndex: 9999, borderRadius: 0
+                        } : {
                             left: elementPositions.cad?.x || window.innerWidth / 2,
                             top: elementPositions.cad?.y || window.innerHeight / 2,
                             transform: 'translate(-50%, -50%)',
@@ -1712,7 +1717,7 @@ function App() {
                             pointerEvents: 'auto',
                             zIndex: getZIndex('cad')
                         }}
-                        onMouseDown={(e) => handleMouseDown(e, 'cad')}
+                        onMouseDown={(e) => { if (!cadMaximized) handleMouseDown(e, 'cad'); }}
                     >
                         {/* Drag Handle Header */}
                         <div
@@ -1720,12 +1725,21 @@ function App() {
                             className="h-8 bg-gray-900/80 border-b border-cyan-500/20 flex items-center justify-between px-3 cursor-grab active:cursor-grabbing shrink-0"
                         >
                             <span className="text-xs font-bold tracking-widest text-cyan-500/70">CAD PROTOTYPE</span>
-                            <button
-                                onClick={() => setShowCadWindow(false)}
-                                className="text-gray-400 hover:text-red-400 hover:bg-red-500/20 p-1 rounded transition-colors"
-                            >
-                                ✕
-                            </button>
+                            <div className="flex items-center gap-1">
+                                <button
+                                    onClick={() => setCadMaximized(v => !v)}
+                                    title={cadMaximized ? "Restore" : "Fullscreen"}
+                                    className="text-gray-400 hover:text-cyan-300 hover:bg-cyan-500/20 px-1.5 rounded transition-colors text-sm leading-none"
+                                >
+                                    {cadMaximized ? '❐' : '⛶'}
+                                </button>
+                                <button
+                                    onClick={() => setShowCadWindow(false)}
+                                    className="text-gray-400 hover:text-red-400 hover:bg-red-500/20 p-1 rounded transition-colors"
+                                >
+                                    ✕
+                                </button>
+                            </div>
                         </div>
                         <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-10 pointer-events-none mix-blend-overlay z-10"></div>
                         <div className="relative z-20 flex-1 min-h-0">
