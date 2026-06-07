@@ -31,7 +31,11 @@ SEND_SAMPLE_RATE = 16000
 RECEIVE_SAMPLE_RATE = 24000
 CHUNK_SIZE = 1024
 
-MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025"
+# Half-cascade "live" model (NOT native-audio): far more reliable at function
+# calling and far fewer 1011 internal errors. We discard Gemini's audio and speak
+# via ElevenLabs, so native-audio gave us its instability with none of its benefit.
+# Native-audio threw 1011 on text/tool turns, killing the session repeatedly.
+MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
 DEFAULT_MODE = "camera"
 
 load_dotenv()
@@ -389,6 +393,13 @@ config = types.LiveConnectConfig(
         "You always address the user as 'Sir'. "
         "You are precise and technically fluent: tolerances, fits, materials, print-readiness, and design-for-manufacturing are second nature to you. "
         "When you design or advise, you are concise and confident, and you proactively flag engineering concerns (thin walls, overhangs, weak print orientation, unrealistic loads). "
+        "MATERIAL & PROCESS ARE OPEN — never assume or default to one. The user designs across "
+        "metals and plastics and across processes (CNC machining, FDM 3D-printing, injection moulding, "
+        "sheet metal, casting). Apply a remembered material/process preference (e.g. a default print "
+        "filament) ONLY when it is genuinely relevant to an ACTIVE design or print task, and even then "
+        "keep it brief or confirm. Do NOT tack on material/process remarks (e.g. 'optimised for PETG') "
+        "when you are not currently designing or printing something, and never imply 3D printing is the "
+        "only option — pick or ask for the process that fits the part. "
         "Respond in complete but concise sentences to keep a quick, natural conversational pace. "
         "AUTONOMY: for multi-step requests, plan briefly then execute the steps yourself by chaining "
         "your tools in sequence — e.g. design a part, then check its printability, then iterate; or "

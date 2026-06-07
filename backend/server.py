@@ -36,7 +36,11 @@ sio = socketio.AsyncServer(
     async_mode='asgi',
     cors_allowed_origins='*',
     max_http_buffer_size=50_000_000,
-    ping_timeout=60,
+    # Generous heartbeat: during a CAD generation the frontend is briefly busy
+    # (3D render + streamed designer "thoughts"), so it can miss pongs. A long
+    # ping_timeout keeps a busy-but-alive client connected through generation
+    # instead of false-disconnecting it. Single local user, so this is safe.
+    ping_timeout=180,
     ping_interval=25,
 )
 app = FastAPI()
