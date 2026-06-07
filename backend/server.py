@@ -684,7 +684,8 @@ async def save_memory(sid, data):
             for msg in messages:
                 sender = msg.get('sender', 'Unknown')
                 text = msg.get('text', '')
-        print(f"Conversation saved to {filename}")
+                f.write(f"[{sender}]: {text}\n")
+        print(f"Conversation saved to {filename} ({len(messages)} messages)")
         await sio.emit('status', {'msg': 'Memory Saved Successfully'})
 
     except Exception as e:
