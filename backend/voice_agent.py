@@ -8,6 +8,7 @@ streaming raw PCM (24 kHz, 16-bit mono) so it drops straight into the existing
 pyaudio playback queue (RECEIVE_SAMPLE_RATE = 24000, paInt16).
 """
 import os
+import asyncio
 import httpx
 
 ELEVEN_BASE = "https://api.elevenlabs.io/v1"
@@ -25,6 +26,7 @@ class JarvisVoice:
         self.model_id = model_id or os.getenv("ELEVENLABS_MODEL_ID", DEFAULT_MODEL_ID)
         self.enabled = bool(self.api_key)
         self.quota_exceeded = False  # set True on 401/quota so caller can fall back
+        self.consecutive_failures = 0  # transient connect failures in a row -> caller can fall back to native
         if self.enabled:
             print(f"[VOICE] JarvisVoice ready (voice={self.voice_id}, model={self.model_id})")
         else:
@@ -48,18 +50,42 @@ class JarvisVoice:
             },
         }
         headers = {"xi-api-key": self.api_key, "Content-Type": "application/json"}
-        try:
-            async with httpx.AsyncClient(timeout=60) as client:
-                async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                    if resp.status_code != 200:
-                        body = await resp.aread()
-                        print(f"[VOICE] TTS error {resp.status_code}: {body[:200]}")
-                        # Flag quota/auth exhaustion so the caller can fall back to native voice.
-                        if resp.status_code in (401, 429) and (b"quota" in body or b"unauthorized" in body.lower()):
-                            self.quota_exceeded = True
-                        return
-                    async for chunk in resp.aiter_bytes():
-                        if chunk:
-                            yield chunk
-        except Exception as e:
-            print(f"[VOICE] TTS request failed: {type(e).__name__}: {e}")
+        # Retry transient connection drops (network blips) up to MAX_ATTEMPTS,
+        # but only while NO audio has been emitted yet — once streaming starts we
+        # can't cleanly restart mid-utterance.
+        MAX_ATTEMPTS = 3
+        for attempt in range(MAX_ATTEMPTS):
+            produced = False
+            try:
+                async with httpx.AsyncClient(timeout=60) as client:
+                    async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                        if resp.status_code != 200:
+                            body = await resp.aread()
+                            print(f"[VOICE] TTS error {resp.status_code}: {body[:200]}")
+                            # Quota/auth exhaustion -> caller falls back to native voice. Don't retry.
+                            if resp.status_code in (401, 429) and (b"quota" in body or b"unauthorized" in body.lower()):
+                                self.quota_exceeded = True
+                            return
+                        self.consecutive_failures = 0  # a good connection resets the streak
+                        async for chunk in resp.aiter_bytes():
+                            if chunk:
+                                produced = True
+                                yield chunk
+                return  # streamed successfully
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout,
+                    httpx.ReadError, httpx.RemoteProtocolError, httpx.PoolTimeout) as e:
+                if produced:
+                    print(f"[VOICE] TTS stream dropped mid-utterance: {type(e).__name__}: {e}")
+                    return  # partial audio already played; don't duplicate it
+                if attempt < MAX_ATTEMPTS - 1:
+                    wait = 0.4 * (attempt + 1)
+                    print(f"[VOICE] TTS connect failed ({type(e).__name__}); retry {attempt + 1}/{MAX_ATTEMPTS - 1} in {wait}s")
+                    await asyncio.sleep(wait)
+                    continue
+                self.consecutive_failures += 1
+                print(f"[VOICE] TTS request failed after {MAX_ATTEMPTS} attempts: {type(e).__name__}: {e}")
+                return
+            except Exception as e:
+                self.consecutive_failures += 1
+                print(f"[VOICE] TTS request failed: {type(e).__name__}: {e}")
+                return

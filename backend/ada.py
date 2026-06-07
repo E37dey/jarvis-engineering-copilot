@@ -701,6 +701,14 @@ class AudioLoop:
                     if self.on_transcription:
                         self.on_transcription({"sender": "System",
                                                "text": "ElevenLabs credits exhausted — switching to Gemini's native voice."})
+                # If ElevenLabs is unreachable for several turns in a row (network),
+                # fall back to native voice so JARVIS keeps speaking instead of going silent.
+                elif getattr(self.voice, "consecutive_failures", 0) >= 2 and not self._voice_down:
+                    self._voice_down = True
+                    print("[VOICE] ElevenLabs unreachable — falling back to Gemini native voice.", flush=True)
+                    if self.on_transcription:
+                        self.on_transcription({"sender": "System",
+                                               "text": "Voice service unreachable — switching to Gemini's native voice."})
             except Exception as e:
                 print(f"[VOICE] speech_worker error: {type(e).__name__}: {e}", flush=True)
 
