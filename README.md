@@ -36,6 +36,58 @@ and self-corrects if a dimension drifts).
 | **🏠 Smart Home** | Voice control for TP-Link Kasa devices | `python-kasa` |
 | **📚 Knowledge Library** | PhD-level engineering references the agent consults on demand | `backend/references/` |
 
+---
+
+## 🇮🇱 עברית — מה זה JARVIS?
+
+**JARVIS** הוא **קו-פיילוט הנדסי** מבוסס-קול לתכנון מכני ולהדפסת תלת-מימד (הרחבה של ADA v2).
+מתארים חלק במילים — ומקבלים מודל תלת-מימדי פרמטרי, ממומד, **ומאומת**, מוכן להדפסה.
+
+הוא משלב את **Google Gemini Live** (קול ותזמור) עם **Anthropic Claude Opus 4.8**
+(כתיבת קוד-CAD, ראייה, אבחון), וחושב במונחים של סבילויות, התאמות, חומרים, GD&T,
+ותכנון-לייצור. הוא גם **מאמת את עצמו**: מודד את החלק שבנה ומתקן אם מידה סטתה.
+
+**יכולות עיקריות:**
+- 🗣️ **שיחה קולית** בזמן-אמת עם קטיעה (Gemini Live)
+- 🧊 **CAD פרמטרי** מתיאור מילולי, ייצוא רב-פורמט STEP-first (Claude → build123d/CadQuery)
+- 🎯 **אימות דיוק** — מודד את ה-bounding-box מול הכוונה ובונה מחדש אם סטה
+- 🧮 **ניתוח הנדסי מחושב** (לא ניחוש): מאמץ ומקדם-ביטחון, סבילויות (WC/RSS/Monte-Carlo),
+  תכונות-חומר ומסה, ומידות-מהדקים תקניות (tap/clearance/heat-set)
+- 📐 **GD&T ושרטוטים** לפי ASME Y14.5-2018
+- 🪶 **תכנון גנרטיבי** (אופטימיזציית טופולוגיה + סריג גירואיד)
+- 🖨️ **הדפסת תלת-מימד** עם בדיקות DFM ושליחה אלחוטית
+- 📷 **תמונה → CAD** (הנדסה-לאחור מצילום או שרטוט)
+- 🌐 **סוכן-דפדפן** (הקשר מבודד; פעולות רגישות נחסמות), 🏠 **בית חכם**, 🖐️ **ממשק מחוות**
+
+> **אבטחה:** `.env` לעולם לא נכלל; פעולות מערכת רגישות דורשות אישור (fail-closed);
+> פקודות מסוננות וסודות מורדקים מהפלט.
+
+---
+
+## 🙏 Credits & Acknowledgements · קרדיטים
+
+**This project builds on the work of others — full credit where due:**
+
+| What | Who / Source |
+|------|--------------|
+| **Base platform (ADA v2)** — the multimodal voice/CAD foundation this forks & extends | [nazirlouis/ada_v2](https://github.com/nazirlouis/ada_v2) |
+| **Accuracy-verification loop** — the measure-the-built-part-and-self-correct idea was ported (concept, not code) from | [E37dey/cad-assistant](https://github.com/E37dey/cad-assistant) (Fusion 360 add-in) |
+| **Behavioral coding guidelines** in `CLAUDE.md` — from Andrej Karpathy's notes on LLM coding pitfalls | [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) *(no license stated upstream)* |
+| **Topology optimization** (`topopt.py`) — a NumPy/SciPy port of the compact 3D SIMP code | Liu & Tovar, *"An efficient 3D topology optimization code written in Matlab"* (`top3d`) |
+| **AI models** | [Anthropic Claude](https://www.anthropic.com) (Opus 4.8) · [Google Gemini](https://ai.google.dev) (Live API) |
+| **CAD kernels** | [build123d](https://github.com/gumyr/build123d) · [CadQuery](https://github.com/CadQuery/cadquery) · [FreeCAD](https://www.freecad.org) |
+| **Libraries** | MediaPipe · Playwright · python-kasa · scikit-image · NumPy/SciPy · FastAPI · React · Three.js · Electron |
+| **3D printing** | Moonraker / OctoPrint · OrcaSlicer · step.parts (component catalog) |
+| **Standards referenced** | ASME Y14.5-2018 · ISO 261 / 273 / 286 / 2768 / 4032 / 4762 |
+
+> **בעברית:** הפרויקט נבנה על עבודתם של אחרים. הבסיס הוא **ADA v2 מאת nazirlouis**;
+> לולאת-אימות-הדיוק הושראה מ-**cad-assistant של E37dey**; הנחיות-הקוד ב-CLAUDE.md מבוססות
+> על הערות של **Andrej Karpathy**; ה-topology-optimization הוא port של הקוד של **Liu & Tovar**.
+> המוחות הם **Claude (Anthropic)** ו-**Gemini (Google)**, על גבי **build123d/CadQuery/FreeCAD**.
+> הניתוח ההנדסי מבוסס על תקני **ASME Y14.5** ו-**ISO**. תודה לכולם. 🙏
+
+---
+
 ### 🖐️ Gesture Control Details
 
 ADA's "Minority Report" interface uses your webcam to detect hand gestures:
