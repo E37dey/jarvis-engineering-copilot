@@ -360,7 +360,16 @@ material_info_tool = {
     }, "required": ["material"]}
 }
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool, make_drawing_tool, image_to_cad_tool, open_in_freecad_tool, freecad_convert_tool, generate_design_tool, consult_reference_tool, analyze_stress_tool, analyze_stack_tool, material_info_tool] + tools_list[0]['function_declarations'][1:]}]
+fastener_info_tool = {
+    "name": "fastener_info",
+    "description": "Look up standard ISO metric fastener/thread dimensions to size holes and bosses correctly: thread pitch, TAP-DRILL diameter (to tap an internal thread), CLEARANCE-hole diameter (for a bolt to pass through; close/normal/loose), heat-set insert boss hole (FDM prints), socket-head cap-screw head diameter/height + counterbore, hex-key size, and hex-nut width/thickness. Use for questions like 'tap drill for M3?' or 'clearance hole and counterbore for an M5 socket-head screw?', or before modelling bolt holes/bosses.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "size": {"type": "STRING", "description": "Metric size: M2, M2.5, M3, M4, M5, M6, M8, M10, or M12."},
+        "fit": {"type": "STRING", "description": "Clearance-hole fit class: 'close', 'normal' (default), or 'loose'."}
+    }, "required": ["size"]}
+}
+
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool, make_drawing_tool, image_to_cad_tool, open_in_freecad_tool, freecad_convert_tool, generate_design_tool, consult_reference_tool, analyze_stress_tool, analyze_stack_tool, material_info_tool, fastener_info_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -1538,7 +1547,7 @@ class AudioLoop:
                                              "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad",
                                              "open_in_freecad", "freecad_convert", "generate_design",
                                              "consult_engineering_reference", "analyze_stress",
-                                             "analyze_tolerance_stack", "material_info"}
+                                             "analyze_tolerance_stack", "material_info", "fastener_info"}
                                 if fc.name in _DANGEROUS:
                                     confirmation_required = True
                                 elif fc.name in _READONLY:
@@ -1761,6 +1770,15 @@ class AudioLoop:
                                         float(vol) if vol is not None else None)
                                     function_responses.append(types.FunctionResponse(
                                         id=fc.id, name=fc.name, response={"result": _json_mi.dumps(report)}))
+
+                                elif fc.name == "fastener_info":
+                                    import fasteners, json as _json_fi
+                                    a = dict(fc.args)
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'fastener_info' {a}")
+                                    report = fasteners.fastener_report(
+                                        str(a.get("size", "")), str(a.get("fit", "normal")))
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": _json_fi.dumps(report)}))
 
                                 elif fc.name == "run_web_agent":
                                     print(f"[ADA DEBUG] [TOOL] Tool Call: 'run_web_agent' with prompt='{prompt}'")
