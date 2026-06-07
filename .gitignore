@@ -43,3 +43,12 @@ out/
 # OS
 .DS_Store
 Thumbs.db
+
+# Logs & traces
+*.log
+trace.txt
+*.trace
+
+# Runtime CAD artifacts (regenerated each run)
+temp_cad_gen.py
+backend/temp_cad_gen.py

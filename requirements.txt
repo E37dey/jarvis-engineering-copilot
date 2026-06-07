@@ -1,31 +1,47 @@
-fastapi
-uvicorn
-python-socketio
-python-multipart
-# Google GenAI SDK (v1beta)
-google-genai
-# Computer Vision & Audio
-opencv-python
-pyaudio
-pillow
-mss
-# Browser Automation
-playwright
-# Smart Home
-python-kasa
-# 3D Printing
-zeroconf>=0.131.0
-aiohttp>=3.9.0
-# Utilities
-python-dotenv
-# Face & Hand tracking
-mediapipe
-# CAD Generation
-build123d
-# Alternative CAD kernel the agent can also generate (shares cadquery-ocp with build123d)
-cadquery
-# Generative / additive design — TPMS lattices (marching cubes); numpy/scipy pulled in transitively
-scikit-image
+# JARVIS backend dependencies — pinned to the known-good versions in the
+# `ada_v2` conda env (2026-06-07) for reproducible installs. Bump deliberately
+# and re-test; do not let these float.
 
-# Claude API (CAD generation + part diagnosis)
-anthropic
+# --- Web server / transport ---
+fastapi==0.136.3
+uvicorn==0.49.0
+python-socketio==5.16.2
+python-multipart==0.0.32
+
+# --- Google GenAI SDK (Gemini Live, v1beta) ---
+google-genai==2.8.0
+
+# --- Computer Vision & Audio ---
+opencv-python==4.13.0.92
+pyaudio==0.2.14
+pillow==12.2.0
+mss==10.2.0
+
+# --- Browser Automation ---
+playwright==1.60.0
+
+# --- Smart Home ---
+python-kasa==0.10.2
+
+# --- 3D Printing (printer discovery / Moonraker) ---
+zeroconf==0.149.16
+aiohttp==3.14.0
+
+# --- Utilities ---
+python-dotenv==1.2.2
+
+# --- Face & Hand tracking ---
+mediapipe==0.10.35
+
+# --- CAD generation (primary kernel) ---
+build123d==0.10.0
+# Alternative CAD kernel the agent can also generate (shares cadquery-ocp with build123d)
+cadquery==2.7.0
+
+# --- Generative / additive design + analysis (numpy/scipy pulled in transitively but pinned) ---
+scikit-image==0.26.0
+numpy==2.4.6
+scipy==1.17.1
+
+# --- Claude API (CAD generation, vision, part diagnosis, stress engine support) ---
+anthropic==0.106.0
