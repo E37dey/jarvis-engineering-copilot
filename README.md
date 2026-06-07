@@ -1,14 +1,20 @@
-# A.D.A V2 - Advanced Design Assistant
+# JARVIS — Engineering Co-Pilot
 
-![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-blue?logo=python)
+![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)
 ![React](https://img.shields.io/badge/React-18.2-61DAFB?logo=react)
 ![Electron](https://img.shields.io/badge/Electron-28-47848F?logo=electron)
-![Gemini](https://img.shields.io/badge/Google%20Gemini-Native%20Audio-4285F4?logo=google)
+![Gemini](https://img.shields.io/badge/Google%20Gemini-Live%20Audio-4285F4?logo=google)
+![Claude](https://img.shields.io/badge/Anthropic%20Claude-Opus%204.8-D97757?logo=anthropic)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-> **A.D.A** = **A**dvanced **D**esign **A**ssistant
+> **JARVIS** — Just A Rather Very Intelligent System: a voice-driven **mechanical-design
+> & 3D-printing engineering co-pilot** (forked/extended from ADA v2).
 
-ADA V2 is a sophisticated AI assistant designed for multimodal interaction. It combines Google's Gemini 2.5 Native Audio with computer vision, gesture control, and 3D CAD generation in a Electron desktop application.
+JARVIS pairs **Google Gemini Live** (voice + orchestration) with **Anthropic Claude
+Opus 4.8** (CAD code-gen, vision, diagnosis) to design, dimension, analyse, and print
+real engineering parts. It thinks in tolerances, fits, materials, GD&T, and
+design-for-manufacturing — and verifies its own work (it measures the part it built
+and self-corrects if a dimension drifts).
 
 ---
 
@@ -16,14 +22,19 @@ ADA V2 is a sophisticated AI assistant designed for multimodal interaction. It c
 
 | Feature | Description | Technology |
 |---------|-------------|------------|
-| **🗣️ Low-Latency Voice** | Real-time conversation with interrupt handling | Gemini 2.5 Native Audio |
-| **🧊 Parametric CAD** | Editable 3D model generation from voice prompts | `build123d` → STL |
-| **🖨️ 3D Printing** | Slicing and wireless print job submission | OrcaSlicer + Moonraker/OctoPrint |
+| **🗣️ Low-Latency Voice** | Real-time conversation with interrupt handling | Gemini Live Audio |
+| **🧊 Parametric CAD** | Editable 3D models from voice; STEP-first multi-format export | Claude → `build123d` / `cadquery` |
+| **🎯 Accuracy Verification** | Measures the built part's bbox vs intent and rebuilds if it drifted | `cad_agent` self-correction loop |
+| **📐 GD&T & Drawings** | ASME Y14.5-2018 datums/FCFs + procedural 2D drawings | `drawing.py` + injected GD&T ref |
+| **🧮 Engineering Analysis** | Stress / safety-factor, tolerance stack-up (WC/RSS/MC), material & mass lookup | `stress_check` · `stackup` · `materials` |
+| **🪶 Generative Design** | Topology optimization (SIMP) + gyroid lattices | `topopt.py` · `lattice.py` |
+| **🖨️ 3D Printing** | DFM/printability checks + wireless print submission | print analysis + Moonraker/OctoPrint |
+| **📷 Image → CAD** | Reverse-engineer a part from a photo or 2D drawing | Claude vision → `build123d` |
+| **🔩 Real Parts** | Source off-the-shelf hardware (bearings/fasteners/motors) as STEP | step.parts catalog |
 | **🖐️ Minority Report UI** | Gesture-controlled window manipulation | MediaPipe Hand Tracking |
-| **👁️ Face Authentication** | Secure local biometric login | MediaPipe Face Landmarker |
-| **🌐 Web Agent** | Autonomous browser automation | Playwright + Chromium |
+| **🌐 Web Agent** | Browser automation (isolated context; sensitive actions blocked) | Playwright + Chromium |
 | **🏠 Smart Home** | Voice control for TP-Link Kasa devices | `python-kasa` |
-| **📁 Project Memory** | Persistent context across sessions | File-based JSON storage |
+| **📚 Knowledge Library** | PhD-level engineering references the agent consults on demand | `backend/references/` |
 
 ### 🖐️ Gesture Control Details
 
