@@ -27,8 +27,18 @@ from authenticator import FaceAuthenticator
 from kasa_agent import KasaAgent
 from broken_part_agent import BrokenPartAgent
 
-# Create a Socket.IO server
-sio = socketio.AsyncServer(async_mode='asgi', cors_allowed_origins='*')
+# Create a Socket.IO server.
+# - max_http_buffer_size: CAD STL payloads exceed the 1MB default (e.g. a 1.08MB
+#   model), which silently dropped the connection on every large generation. 50MB.
+# - ping_timeout/ping_interval: a CAD generation can briefly block the event loop;
+#   a generous heartbeat keeps the client from falsely disconnecting during it.
+sio = socketio.AsyncServer(
+    async_mode='asgi',
+    cors_allowed_origins='*',
+    max_http_buffer_size=50_000_000,
+    ping_timeout=60,
+    ping_interval=25,
+)
 app = FastAPI()
 app_socketio = socketio.ASGIApp(sio, app)
 

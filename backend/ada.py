@@ -485,11 +485,11 @@ class AudioLoop:
         # JARVIS voice (ElevenLabs). When enabled, Gemini's native audio is
         # discarded and we speak the output transcription through ElevenLabs.
         self.voice = JarvisVoice()
-        # FORCED NATIVE VOICE: ElevenLabs has proven unreliable from this network
-        # (connection drops / stream hangs), which left JARVIS silent. Use Gemini's
-        # built-in native audio — same realtime channel, no external dependency.
-        # To re-enable ElevenLabs later, set use_elevenlabs back to self.voice.enabled.
-        self.use_elevenlabs = False
+        # Use the real JARVIS voice (ElevenLabs "Daniel") when available. Resilience
+        # is handled downstream: voice_agent fails fast on a hung/dropped stream, and
+        # the speech worker falls back to Gemini's native voice after repeated
+        # failures — so a flaky network degrades gracefully instead of going silent.
+        self.use_elevenlabs = self.voice.enabled
         self._voice_down = False      # set if ElevenLabs runs out of quota -> fall back to native Gemini voice
         self._tts_pending = ""        # buffers streaming text until a full sentence is ready
         self._spoke_first_chunk = False  # low-latency: flush first clause early, once per turn

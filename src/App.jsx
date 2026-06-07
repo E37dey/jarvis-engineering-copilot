@@ -307,8 +307,12 @@ function App() {
 
     // Auto-Connect Model on Start (Only after Auth and devices loaded)
     useEffect(() => {
-        // Only auto-connect once: when socket connected, authenticated, and devices loaded
-        if (isConnected && isAuthenticated && socketConnected && micDevices.length > 0 && !hasAutoConnectedRef.current) {
+        // Only auto-connect once: when socket connected and authenticated.
+        // NOTE: we no longer require micDevices.length > 0 — if enumeration fails or
+        // is slow (permissions/timing), the session would never start and JARVIS
+        // looked dead. The backend resolves a default input device when none is
+        // given, so start_audio with device_index=null still works.
+        if (isConnected && isAuthenticated && socketConnected && !hasAutoConnectedRef.current) {
             hasAutoConnectedRef.current = true;
 
             // Trigger Kasa and Printer Discovery
@@ -685,9 +689,14 @@ function App() {
         };
     }, []);
 
-    // Initial check in case we are already connected (fix race condition)
+    // Initial check in case we are already connected (fix race condition).
+    // Crucial: also set socketConnected — if the socket connected BEFORE the
+    // 'connect' handler was attached, that event was missed and socketConnected
+    // stays false, which blocks the auto-connect effect and the session never
+    // starts (JARVIS looks dead on a fresh load).
     useEffect(() => {
         if (socket.connected) {
+            setSocketConnected(true);
             setStatus('Connected');
             socket.emit('get_settings');
         }
