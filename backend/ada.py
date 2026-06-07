@@ -288,7 +288,7 @@ reverse_engineer_tool = {
 }
 generate_design_tool = {
     "name": "generate_design",
-    "description": "GENERATIVE DESIGN via topology optimization (Fusion-style): given a design box, an anchored face, a load, and a target material fraction, a finite-element optimiser removes material from low-stress regions to produce a lightweight, load-following organic structure (STL). Set lattice_infill=true to fill the optimized envelope with a gyroid lattice. Use for 'optimize / lightweight / generative design / strongest-lightest bracket'.",
+    "description": "GENERATIVE DESIGN via topology optimization (Fusion-style): given a design box, an anchored face, a load, and a target material fraction, a finite-element optimiser removes material from low-stress regions to produce a lightweight, load-following organic structure (STL). Set lattice_infill=true to fill the optimized envelope with a gyroid lattice. Use ONLY to DESIGN A NEW load-bearing structure inside an empty box (a bracket, arm, mount). DO NOT use it to 'lighten' an existing functional/feature part such as a GEAR, threaded part, or part with holes — it builds a fresh organic blob from a solid box and DISCARDS the original geometry (teeth, bores, holes). To lighten an existing functional part, instead add lightening holes/pockets via iterate_cad, or use generate_lattice. Note: this runs a finite-element solve and can take a while.",
     "parameters": {"type": "OBJECT", "properties": {
         "size_x": {"type": "NUMBER", "description": "Design box X size in mm (default 120)."},
         "size_y": {"type": "NUMBER", "description": "Design box Y size in mm (default 60)."},
@@ -405,9 +405,15 @@ config = types.LiveConnectConfig(
         "use image_to_cad to reconstruct the solid from the views and dimensions. "
         "FREECAD: to hand a model to a full CAD editor for manual work use open_in_freecad; to convert "
         "formats (IGES/BREP/STEP) or turn a scanned STL mesh into a solid STEP use freecad_convert. "
-        "GENERATIVE DESIGN: use generate_design for topology optimization (define a box, an "
-        "anchored face, a load and a material fraction → an FE optimiser produces the lightest "
-        "load-bearing organic shape; set lattice_infill to fill it with a gyroid). Use generate_lattice "
+        "GENERATIVE DESIGN: use generate_design (topology optimization) ONLY to design a NEW "
+        "load-bearing structure inside an empty box — e.g. 'design the lightest bracket/arm that "
+        "carries this load'. It builds an organic blob from a solid box and DISCARDS any existing "
+        "geometry, so NEVER run it to 'lighten' a functional/feature part (a gear, a threaded part, "
+        "a part with holes) — that would throw away the teeth/bores and leave a useless blob. To "
+        "lighten an EXISTING functional part, add lightening holes/pockets/spokes via iterate_cad, "
+        "or fill it with generate_lattice (gyroid keeps the outer form). Topology optimization runs "
+        "a finite-element solve and is SLOW — say so and get the Sir's confirmation before starting "
+        "a long run, and don't silently kick it off after making an unrelated part. Use generate_lattice "
         "for a standalone TPMS lattice block (lightweighting, breathability, energy absorption). "
         "PARTS SOURCING: before designing around standard hardware (bearings, screws, motors, "
         "MCU boards, rails), use source_part to look up the REAL component in the step.parts catalog "
@@ -479,7 +485,11 @@ class AudioLoop:
         # JARVIS voice (ElevenLabs). When enabled, Gemini's native audio is
         # discarded and we speak the output transcription through ElevenLabs.
         self.voice = JarvisVoice()
-        self.use_elevenlabs = self.voice.enabled
+        # FORCED NATIVE VOICE: ElevenLabs has proven unreliable from this network
+        # (connection drops / stream hangs), which left JARVIS silent. Use Gemini's
+        # built-in native audio — same realtime channel, no external dependency.
+        # To re-enable ElevenLabs later, set use_elevenlabs back to self.voice.enabled.
+        self.use_elevenlabs = False
         self._voice_down = False      # set if ElevenLabs runs out of quota -> fall back to native Gemini voice
         self._tts_pending = ""        # buffers streaming text until a full sentence is ready
         self._spoke_first_chunk = False  # low-latency: flush first clause early, once per turn
@@ -2337,8 +2347,11 @@ class AudioLoop:
                         if mem:
                             print(f"[ADA DEBUG] [MEMORY] Injecting long-term memory ({len(mem)} chars).")
                             await self.session.send(
-                                input=("System Notification: Your long-term memory from previous sessions "
-                                       "(use it naturally when relevant; do not recite it verbatim):\n\n" + mem),
+                                input=("System Notification: Your long-term memory from previous sessions is "
+                                       "below. Apply it SILENTLY when relevant. Do NOT announce, list, summarize, "
+                                       "or acknowledge it — never say things like 'I have recalled your "
+                                       "preferences...' and never recite it in a greeting or at the start of a "
+                                       "turn. Just use it quietly when it actually matters to a task:\n\n" + mem),
                                 end_of_turn=False,
                             )
 

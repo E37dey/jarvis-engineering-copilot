@@ -209,11 +209,21 @@ async def start_audio(sid, data=None):
              return
 
 
-    # Callback to send audio data to frontend
+    # Callback to send audio data to frontend.
+    # IMPORTANT: the frontend uses this ONLY to animate the visualizer (the actual
+    # audio plays via backend pyaudio). Sending the full PCM chunk as a giant int
+    # list every ~85ms flooded Socket.IO and dropped the connection (which then
+    # silently blocked ALL user input). Downsample to ~64 values — the visualizer
+    # looks identical, but the payload shrinks ~50-100x.
     def on_audio_data(data_bytes):
-        # We need to schedule this on the event loop
-        # This is high frequency, so we might want to downsample or batch if it's too much
-        asyncio.create_task(sio.emit('audio_data', {'data': list(data_bytes)}))
+        n = len(data_bytes)
+        if not n:
+            return
+        step = max(1, n // 64)
+        try:
+            asyncio.create_task(sio.emit('audio_data', {'data': list(data_bytes[::step])[:64]}))
+        except Exception:
+            pass
 
     # Callback to send CAL data to frontend
     def on_cad_data(data):

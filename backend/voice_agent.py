@@ -53,11 +53,15 @@ class JarvisVoice:
         # Retry transient connection drops (network blips) up to MAX_ATTEMPTS,
         # but only while NO audio has been emitted yet — once streaming starts we
         # can't cleanly restart mid-utterance.
-        MAX_ATTEMPTS = 3
+        # FAIL-FAST timeout: first audio byte normally arrives in 1-3s, so a short
+        # read timeout means a hung ElevenLabs stream fails in ~10s (then native
+        # fallback) instead of freezing JARVIS for a full minute.
+        MAX_ATTEMPTS = 2
+        timeout = httpx.Timeout(12.0, connect=8.0)
         for attempt in range(MAX_ATTEMPTS):
             produced = False
             try:
-                async with httpx.AsyncClient(timeout=60) as client:
+                async with httpx.AsyncClient(timeout=timeout) as client:
                     async with client.stream("POST", url, headers=headers, json=payload) as resp:
                         if resp.status_code != 200:
                             body = await resp.aread()
