@@ -3,7 +3,7 @@ import { Canvas, useLoader, useFrame } from '@react-three/fiber';
 import { OrbitControls, Center, Stage, Grid, Edges, Float, ContactShadows } from '@react-three/drei';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader';
-import { Printer } from 'lucide-react';
+import { Printer, Maximize2, Minimize2 } from 'lucide-react';
 
 // Holographic part: solid cyan-metal body + (for simple parts) glowing edges.
 // Edges are skipped on high-poly meshes (lattice / topology-optimized) where they
@@ -45,6 +45,7 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
     const [isSending, setIsSending] = useState(false);
     const [autoRotate, setAutoRotate] = useState(false);
     const [downloading, setDownloading] = useState("");
+    const [isMaximized, setIsMaximized] = useState(false);
     const thoughtsEndRef = useRef(null);
 
     // Debug log
@@ -180,9 +181,18 @@ const CadWindow = ({ data, thoughts, retryInfo = {}, onClose, socket }) => {
     };
 
     return (
-        <div className="w-full h-full relative group bg-gray-900 rounded-lg overflow-hidden border border-cyan-500/30">
-            {/* Close Button */}
-            <div className="absolute top-2 right-2 z-10 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className={isMaximized
+            ? "fixed inset-3 z-[100] group bg-gray-900 rounded-lg overflow-hidden border border-cyan-500/50 shadow-[0_0_40px_rgba(6,182,212,0.35)]"
+            : "w-full h-full relative group bg-gray-900 rounded-lg overflow-hidden border border-cyan-500/30"}>
+            {/* Enlarge + Close Buttons */}
+            <div className="absolute top-2 right-2 z-30 opacity-0 group-hover:opacity-100 transition-opacity flex gap-2">
+                <button
+                    onClick={() => setIsMaximized((v) => !v)}
+                    title={isMaximized ? "Restore window" : "Enlarge window"}
+                    className="bg-cyan-500/20 hover:bg-cyan-500/50 text-cyan-300 p-1 rounded"
+                >
+                    {isMaximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                </button>
                 <button onClick={onClose} className="bg-red-500/20 hover:bg-red-500/50 text-red-500 p-1 rounded">X</button>
             </div>
 
