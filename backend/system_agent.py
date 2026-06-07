@@ -36,13 +36,30 @@ class SystemAgent:
 
     # ---- Desktop control -------------------------------------------------
     async def launch_app(self, name: str) -> str:
-        name = (name or "").strip()
+        name = (name or "").strip().strip('"')
         if not name:
             return "No application specified."
+        # Never let launch_app become a shell: reject metacharacters outright.
+        if any(ch in name for ch in ('&', '|', ';', '`', '\n', '\r', '>', '<', '%', '$')):
+            return "Refused: application name contains shell metacharacters."
+        # If it looks like a filesystem path, apply the same guard as open_path.
+        if (os.sep in name) or ("/" in name) or (len(name) > 1 and name[1] == ":"):
+            name = os.path.expandvars(os.path.expanduser(name))
+            ok, reason = security.check_path(name)
+            if not ok:
+                return reason
         try:
             if _IS_WIN:
-                # `start` resolves registered apps, PATH exes, files, and URLs.
-                subprocess.Popen(f'start "" "{name}"', shell=True)
+                # ShellExecute (no shell process): resolves registered apps, files,
+                # and URLs without command-string injection. Fall back to PATH lookup.
+                try:
+                    os.startfile(name)  # noqa: P204 (Windows-only)
+                except (FileNotFoundError, OSError):
+                    import shutil
+                    exe = shutil.which(name)
+                    if not exe:
+                        return f"Could not find an application named '{name}'."
+                    subprocess.Popen([exe])
             elif sys.platform == "darwin":
                 subprocess.Popen(["open", "-a", name])
             else:

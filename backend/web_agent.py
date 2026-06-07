@@ -44,21 +44,28 @@ class WebAgent:
             args = call.args
             print(f"[ACTION] Action: {fn_name} {args}")
 
-            # --- SAFETY CHECK ---
-            requires_acknowledgement = False
+            # --- SAFETY CHECK (fail-closed) ---
+            # The Computer-Use model flags sensitive actions (login, payment,
+            # destructive change) with require_confirmation. We DO NOT auto-approve
+            # them — JARVIS blocks the action rather than acting unattended.
+            safety_blocked = False
             if "safety_decision" in args:
                  decision = args["safety_decision"]
                  if decision.get("decision") == "require_confirmation":
-                     print(f"   [SAFETY] Safety Alert: {decision.get('explanation')}")
-                     print("   -> Auto-acknowledging to proceed.")
-                     requires_acknowledgement = True
+                     print(f"   [SAFETY] Confirmation required: {decision.get('explanation')}")
+                     print("   -> BLOCKED (fail-closed): JARVIS does not auto-approve sensitive web actions.")
+                     safety_blocked = True
 
             result_data = {}
-            
+
             try:
+                if safety_blocked:
+                    result_data = {"error": "Action blocked — it required user confirmation "
+                                   "(e.g. login, payment, or destructive change), and JARVIS does "
+                                   "not auto-approve sensitive web actions. Skipped."}
                 # --- NAVIGATION ---
-                if fn_name == "open_web_browser":
-                    pass 
+                elif fn_name == "open_web_browser":
+                    pass
                 elif fn_name == "navigate":
                     await self.page.goto(args["url"])
                 elif fn_name == "go_back":
@@ -145,10 +152,8 @@ class WebAgent:
                 print(f"[ERR] Error executing {fn_name}: {e}")
                 result_data = {"error": str(e)}
 
-            # Add the acknowledgement flag if needed
-            if requires_acknowledgement:
-                result_data["safety_acknowledgement"] = True
-
+            # Note: we never set result_data["safety_acknowledgement"] — sensitive
+            # actions are blocked above (fail-closed), not auto-acknowledged.
             results.append((call_id, fn_name, result_data))
         
         return results
