@@ -1,0 +1,5 @@
+# Dev/test dependencies for JARVIS (not needed at runtime).
+# Install with: pip install -r requirements-dev.txt
+# Run tests with: pytest
+pytest==9.0.3
+pytest-asyncio==1.4.0
