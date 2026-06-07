@@ -307,7 +307,60 @@ source_part_tool = {
         "download": {"type": "BOOLEAN", "description": "If true, download the top match's STEP file into the current project."}}, "required": ["query"]}
 }
 
-tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool, make_drawing_tool, image_to_cad_tool, open_in_freecad_tool, freecad_convert_tool, generate_design_tool] + tools_list[0]['function_declarations'][1:]}]
+consult_reference_tool = {
+    "name": "consult_engineering_reference",
+    "description": "Consult JARVIS's built-in PhD-level engineering knowledge library before answering an engineering question or making a design decision. Returns the relevant distilled reference so you answer from real standards/engineering instead of guessing. Covers GD&T, manufacturing/DFM, materials, mechanical design, drafting, generative design, thermal/fluids, FEA, welding/joining, hydraulics/pneumatics, tolerance stack-up, and kinematics/mechanisms. Use whenever the user asks about any of these engineering topics.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "topic": {"type": "STRING", "description": "Which reference to load: 'gdt' (ASME Y14.5-2018 tolerancing/datums/FCF), 'manufacturing' (processes/DFM/tolerances), 'materials' (properties/selection/heat-treat/failure), 'mechanical' (stress/bending/fits/fasteners/bearings/springs), 'drawing' (drafting/views/sections/title block), 'generative' (topology optimization/SIMP/lattices), 'thermal' (thermodynamics/heat transfer/fluid mechanics/cooling), 'fea' (finite element analysis/meshing/BCs/convergence/CFD), 'welding' (welding/brazing/soldering/adhesives/weld symbols), 'hydraulics' (hydraulics & pneumatics/fluid power/cylinders/valves), 'stackup' (tolerance stack-up: worst-case/RSS/Monte Carlo), 'kinematics' (mechanisms/linkages/gears/cams/motion), or 'index' (the library map)."},
+        "query": {"type": "STRING", "description": "Optional: the specific question, so you can focus your answer."}}, "required": ["topic"]}
+}
+
+analyze_stress_tool = {
+    "name": "analyze_stress",
+    "description": "Run a quick analytic structural check (mechanics-of-materials hand-calc) on a part: compute the actual stress, deflection, and SAFETY FACTOR vs the material's yield, with a PASS/MARGINAL/RISKY/FAIL verdict. Use this to answer 'will it hold?' BEFORE committing to a design — e.g. 'can this 60mm aluminium bracket take 200N at the tip?'. Covers axial, bending, torsion, and column buckling. Not a substitute for full FEA on complex/combined/dynamic loading.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "analysis": {"type": "STRING", "description": "Load case: 'axial' (tension/compression), 'bending_cantilever' (fixed one end, force at the free tip), 'bending_simply_supported' (supported both ends, force at center), 'torsion' (twisting a round shaft/tube), or 'buckling' (slender column under axial compression)."},
+        "material": {"type": "STRING", "description": "Material, e.g. 'aluminum 6061', 'steel', 'stainless 304', 'titanium', 'PLA', 'PETG', 'ABS', 'nylon', 'polycarbonate'."},
+        "section": {"type": "STRING", "description": "Cross-section: 'rect' (solid rectangle), 'circle' (solid round), or 'tube' (round hollow). Torsion/buckling of round parts use circle/tube."},
+        "force_n": {"type": "NUMBER", "description": "Applied force in Newtons (axial/bending/buckling). For buckling this is the axial compressive load."},
+        "torque_nmm": {"type": "NUMBER", "description": "Applied torque in N*mm (torsion only)."},
+        "length_mm": {"type": "NUMBER", "description": "Length in mm: beam length (bending), shaft length (torsion twist), or column length (buckling)."},
+        "width_mm": {"type": "NUMBER", "description": "Rectangle width in mm."},
+        "height_mm": {"type": "NUMBER", "description": "Rectangle height in mm (the bending direction)."},
+        "diameter_mm": {"type": "NUMBER", "description": "Diameter in mm for 'circle', or OUTER diameter for 'tube'."},
+        "inner_diameter_mm": {"type": "NUMBER", "description": "Inner/bore diameter in mm for a 'tube'."},
+        "end_condition_K": {"type": "NUMBER", "description": "Buckling end factor K: 1.0 pinned-pinned (default), 0.5 fixed-fixed, 0.7 fixed-pinned, 2.0 fixed-free."},
+        "printed": {"type": "BOOLEAN", "description": "True if this is an FDM 3D-printed part loaded across layer lines — applies a layer-adhesion strength knockdown."}
+    }, "required": ["analysis", "material", "section"]}
+}
+
+analyze_stack_tool = {
+    "name": "analyze_tolerance_stack",
+    "description": "Compute a 1-D tolerance stack-up across a chain of dimensions and tell whether an assembly's gap/clearance will hold. Returns Worst-Case, statistical RSS, and Monte-Carlo results, plus a PASS/FAIL verdict and ppm fallout against a required gap. Use when the user asks whether parts will fit/assemble, how tolerances accumulate, or to choose between worst-case and RSS.",
+    "parameters": {"type": "OBJECT", "properties": {
+        "contributors": {"type": "ARRAY", "description": "The dimension loop. Each entry is one dimension that opens (direction +1) or closes (direction -1) the measured gap.",
+            "items": {"type": "OBJECT", "properties": {
+                "name": {"type": "STRING", "description": "Label, e.g. 'shaft length'."},
+                "nominal": {"type": "NUMBER", "description": "Nominal dimension (mm)."},
+                "tol": {"type": "NUMBER", "description": "Symmetric ± half-tolerance (mm). Use this OR tol_plus/tol_minus."},
+                "tol_plus": {"type": "NUMBER", "description": "Upper tolerance (mm), for asymmetric tolerances."},
+                "tol_minus": {"type": "NUMBER", "description": "Lower tolerance magnitude (mm), for asymmetric tolerances."},
+                "direction": {"type": "NUMBER", "description": "+1 if this dimension opens the gap, -1 if it closes it. Default +1."}}}},
+        "req_min": {"type": "NUMBER", "description": "Optional: minimum acceptable gap (mm)."},
+        "req_max": {"type": "NUMBER", "description": "Optional: maximum acceptable gap (mm)."}
+    }, "required": ["contributors"]}
+}
+
+material_info_tool = {
+    "name": "material_info",
+    "description": "Look up engineering properties of a material (Young's modulus, yield & ultimate strength, density, Poisson's ratio) and optionally compute a part's MASS from its volume. Use for material questions, picking a material, or estimating part weight (e.g. after generating a model, pass its volume_mm3 to get the mass).",
+    "parameters": {"type": "OBJECT", "properties": {
+        "material": {"type": "STRING", "description": "Material name, e.g. 'aluminum 6061', 'steel', 'titanium', 'PLA', 'PETG'."},
+        "volume_mm3": {"type": "NUMBER", "description": "Optional: part volume in mm^3 (from a generated model's properties) to compute mass in grams."}
+    }, "required": ["material"]}
+}
+
+tools = [{'google_search': {}}, {"function_declarations": [generate_cad, run_web_agent, create_project_tool, switch_project_tool, list_projects_tool, list_smart_devices_tool, control_light_tool, discover_printers_tool, print_stl_tool, get_print_status_tool, iterate_cad_tool, remember_tool, launch_app_tool, run_command_tool, open_path_tool, analyze_screen_tool, look_at_camera_tool, save_skill_tool, schedule_task_tool, spawn_subagent_tool, source_part_tool, generate_lattice_tool, reverse_engineer_tool, make_drawing_tool, image_to_cad_tool, open_in_freecad_tool, freecad_convert_tool, generate_design_tool, consult_reference_tool, analyze_stress_tool, analyze_stack_tool, material_info_tool] + tools_list[0]['function_declarations'][1:]}]
 
 # --- CONFIG UPDATE: Enabled Transcription ---
 config = types.LiveConnectConfig(
@@ -1483,7 +1536,9 @@ class AudioLoop:
                                 _READONLY = {"analyze_screen", "remember", "look_at_camera",
                                              "save_skill", "schedule_task", "spawn_subagent", "source_part",
                                              "generate_lattice", "reverse_engineer_part", "make_drawing", "image_to_cad",
-                                             "open_in_freecad", "freecad_convert", "generate_design"}
+                                             "open_in_freecad", "freecad_convert", "generate_design",
+                                             "consult_engineering_reference", "analyze_stress",
+                                             "analyze_tolerance_stack", "material_info"}
                                 if fc.name in _DANGEROUS:
                                     confirmation_required = True
                                 elif fc.name in _READONLY:
@@ -1496,25 +1551,34 @@ class AudioLoop:
                                     # Skip confirmation block and jump to execution
                                     pass
                                 else:
-                                    # Confirmation Logic
-                                    if self.on_tool_confirmation:
-                                        import uuid
-                                        request_id = str(uuid.uuid4())
+                                    # Confirmation Logic — FAIL CLOSED. A tool that
+                                    # requires confirmation may run ONLY after an
+                                    # explicit user OK. If no confirmation channel is
+                                    # wired (headless / UI not connected), DENY rather
+                                    # than silently proceed (security-critical).
+                                    if not self.on_tool_confirmation:
+                                        print(f"[ADA DEBUG] [DENY] '{fc.name}' needs confirmation but no confirmation handler is configured — denying (fail-closed).")
+                                        function_responses.append(types.FunctionResponse(
+                                            id=fc.id, name=fc.name,
+                                            response={"result": "This tool requires user confirmation, but no confirmation channel is available. Request denied."}))
+                                        continue
+
+                                    import uuid
+                                    request_id = str(uuid.uuid4())
                                     print(f"[ADA DEBUG] [STOP] Requesting confirmation for '{fc.name}' (ID: {request_id})")
-                                    
+
                                     future = asyncio.Future()
                                     self._pending_confirmations[request_id] = future
-                                    
+
                                     self.on_tool_confirmation({
-                                        "id": request_id, 
-                                        "tool": fc.name, 
+                                        "id": request_id,
+                                        "tool": fc.name,
                                         "args": fc.args
                                     })
-                                    
+
                                     try:
                                         # Wait for user response
                                         confirmed = await future
-
                                     finally:
                                         self._pending_confirmations.pop(request_id, None)
 
@@ -1522,29 +1586,16 @@ class AudioLoop:
 
                                     if not confirmed:
                                         print(f"[ADA DEBUG] [DENY] Tool call '{fc.name}' denied by user.")
-                                        function_response = types.FunctionResponse(
+                                        function_responses.append(types.FunctionResponse(
                                             id=fc.id,
                                             name=fc.name,
                                             response={
                                                 "result": "User denied the request to use this tool.",
                                             }
-                                        )
-                                        function_responses.append(function_response)
+                                        ))
                                         continue
 
-                                    if not confirmed:
-                                        print(f"[ADA DEBUG] [DENY] Tool call '{fc.name}' denied by user.")
-                                        function_response = types.FunctionResponse(
-                                            id=fc.id,
-                                            name=fc.name,
-                                            response={
-                                                "result": "User denied the request to use this tool.",
-                                            }
-                                        )
-                                        function_responses.append(function_response)
-                                        continue
-
-                                # If confirmed (or no callback configured, or auto-allowed), proceed
+                                # If confirmed (or auto-allowed), proceed
                                 if fc.name == "generate_cad":
                                     print(f"\n[ADA DEBUG] --------------------------------------------------")
                                     print(f"[ADA DEBUG] [TOOL] Tool Call Detected: 'generate_cad'")
@@ -1610,6 +1661,106 @@ class AudioLoop:
                                     function_responses.append(types.FunctionResponse(
                                         id=fc.id, name=fc.name,
                                         response={"result": "Converting with FreeCAD now — do not reply to this message."}))
+
+                                elif fc.name == "consult_engineering_reference":
+                                    topic = str(fc.args.get("topic", "index")).lower().strip()
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'consult_engineering_reference' topic='{topic}'")
+                                    _REF_FILES = {
+                                        "gdt": "asme_y14_5_2018_gdt.md", "y14.5": "asme_y14_5_2018_gdt.md",
+                                        "tolerance": "asme_y14_5_2018_gdt.md", "datum": "asme_y14_5_2018_gdt.md",
+                                        "manufacturing": "manufacturing_processes.md", "dfm": "manufacturing_processes.md",
+                                        "process": "manufacturing_processes.md",
+                                        "materials": "engineering_materials.md", "material": "engineering_materials.md",
+                                        "mechanical": "mechanical_design.md", "design": "mechanical_design.md",
+                                        "stress": "mechanical_design.md", "fasteners": "mechanical_design.md",
+                                        "drawing": "engineering_drawing.md", "drafting": "engineering_drawing.md",
+                                        "generative": "generative_design.md", "topology": "generative_design.md",
+                                        "topopt": "generative_design.md", "lattice": "generative_design.md",
+                                        "optimization": "generative_design.md", "optimisation": "generative_design.md",
+                                        "thermal": "thermodynamics_heat_fluid.md", "thermo": "thermodynamics_heat_fluid.md",
+                                        "heat": "thermodynamics_heat_fluid.md", "fluid": "thermodynamics_heat_fluid.md",
+                                        "cooling": "thermodynamics_heat_fluid.md", "hvac": "thermodynamics_heat_fluid.md",
+                                        "fea": "fea_simulation.md", "simulation": "fea_simulation.md",
+                                        "finite element": "fea_simulation.md", "mesh": "fea_simulation.md",
+                                        "cfd": "fea_simulation.md", "modal": "fea_simulation.md",
+                                        "welding": "welding_joining.md", "weld": "welding_joining.md",
+                                        "joining": "welding_joining.md", "brazing": "welding_joining.md",
+                                        "soldering": "welding_joining.md", "adhesive": "welding_joining.md",
+                                        "hydraulics": "hydraulics_pneumatics.md", "hydraulic": "hydraulics_pneumatics.md",
+                                        "pneumatics": "hydraulics_pneumatics.md", "pneumatic": "hydraulics_pneumatics.md",
+                                        "fluid power": "hydraulics_pneumatics.md", "cylinder": "hydraulics_pneumatics.md",
+                                        "stackup": "tolerance_stackup.md", "stack-up": "tolerance_stackup.md",
+                                        "stack": "tolerance_stackup.md", "tolerance analysis": "tolerance_stackup.md",
+                                        "rss": "tolerance_stackup.md", "worst-case": "tolerance_stackup.md",
+                                        "kinematics": "kinematics_mechanisms.md", "mechanism": "kinematics_mechanisms.md",
+                                        "mechanisms": "kinematics_mechanisms.md", "linkage": "kinematics_mechanisms.md",
+                                        "gears": "kinematics_mechanisms.md", "gear": "kinematics_mechanisms.md",
+                                        "cam": "kinematics_mechanisms.md", "motion": "kinematics_mechanisms.md",
+                                        "index": "INDEX.md",
+                                    }
+                                    fname = _REF_FILES.get(topic, "INDEX.md")
+                                    ref_path = os.path.join(os.path.dirname(__file__), "references", fname)
+                                    try:
+                                        with open(ref_path, "r", encoding="utf-8") as _rf:
+                                            ref_text = _rf.read()
+                                        result_str = (f"[Engineering reference: {fname}]\n\n{ref_text}\n\n"
+                                                      "Answer the user's question grounded in this reference; "
+                                                      "cite the relevant rule/section when useful.")
+                                    except Exception as _re:
+                                        result_str = (f"Could not load the '{topic}' reference ({_re}). "
+                                                      "Available topics: gdt, manufacturing, materials, mechanical, drawing, index.")
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": result_str}))
+
+                                elif fc.name == "analyze_stress":
+                                    import stress_check, json as _json_se
+                                    a = dict(fc.args)
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'analyze_stress' {a}")
+                                    def _num_se(k):
+                                        v = a.get(k)
+                                        try:
+                                            return float(v) if v is not None else None
+                                        except (TypeError, ValueError):
+                                            return None
+                                    report = stress_check.analyze(
+                                        str(a.get("analysis", "")).lower().strip(),
+                                        str(a.get("material", "")),
+                                        str(a.get("section", "rect")).lower().strip(),
+                                        force_n=_num_se("force_n"), torque_nmm=_num_se("torque_nmm"),
+                                        length_mm=_num_se("length_mm"), width_mm=_num_se("width_mm"),
+                                        height_mm=_num_se("height_mm"), diameter_mm=_num_se("diameter_mm"),
+                                        inner_diameter_mm=_num_se("inner_diameter_mm"),
+                                        end_condition_K=_num_se("end_condition_K") or 1.0,
+                                        printed=bool(a.get("printed", False)))
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": _json_se.dumps(report)}))
+
+                                elif fc.name == "analyze_tolerance_stack":
+                                    import stackup, json as _json_ts
+                                    a = dict(fc.args)
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'analyze_tolerance_stack' {a}")
+                                    contributors = [dict(c) for c in (a.get("contributors") or [])]
+                                    requirement = None
+                                    if a.get("req_min") is not None or a.get("req_max") is not None:
+                                        requirement = {}
+                                        if a.get("req_min") is not None:
+                                            requirement["min"] = float(a["req_min"])
+                                        if a.get("req_max") is not None:
+                                            requirement["max"] = float(a["req_max"])
+                                    report = stackup.analyze_stack(contributors, requirement=requirement)
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": _json_ts.dumps(report)}))
+
+                                elif fc.name == "material_info":
+                                    import materials, json as _json_mi
+                                    a = dict(fc.args)
+                                    print(f"[ADA DEBUG] [TOOL] Tool Call: 'material_info' {a}")
+                                    vol = a.get("volume_mm3")
+                                    report = materials.material_report(
+                                        str(a.get("material", "")),
+                                        float(vol) if vol is not None else None)
+                                    function_responses.append(types.FunctionResponse(
+                                        id=fc.id, name=fc.name, response={"result": _json_mi.dumps(report)}))
 
                                 elif fc.name == "run_web_agent":
                                     print(f"[ADA DEBUG] [TOOL] Tool Call: 'run_web_agent' with prompt='{prompt}'")

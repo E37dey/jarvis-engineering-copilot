@@ -13,6 +13,25 @@ from typing import List, Optional
 
 load_dotenv()
 
+
+def _load_asme_gdt_reference():
+    """Load the distilled ASME Y14.5-2018 GD&T reference so the CAD agent applies
+    standards-compliant dimensioning, datums, and tolerancing. Loaded once at
+    import; degrades gracefully (empty string) if the file is missing."""
+    ref_path = os.path.join(os.path.dirname(__file__), "references",
+                            "asme_y14_5_2018_gdt.md")
+    try:
+        with open(ref_path, "r", encoding="utf-8") as f:
+            return f.read()
+    except Exception as e:
+        print(f"[CadAgent] ASME Y14.5 reference not loaded ({e}); "
+              "GD&T guidance will be limited.")
+        return ""
+
+
+_ASME_GDT_REF = _load_asme_gdt_reference()
+
+
 class CadAgent:
     def __init__(self, on_thought=None, on_status=None):
         # Claude writes build123d code far more reliably than small models.
@@ -70,6 +89,7 @@ class CadAgent:
         Paths are emitted with !r so Windows backslashes are escaped correctly."""
         p = cls._export_paths(stl_path)
         cq_step = os.path.splitext(stl_path)[0] + ".cqtmp.step"
+        measure_path = os.path.splitext(stl_path)[0] + ".measure.json"
         return f'''
 
 # === JARVIS multi-format export (STEP-first; text-to-cad inspired) ===
@@ -109,6 +129,42 @@ try:
     _jx_glb(result_part, {p["glb"]!r}, binary=True); print("[JARVIS-EXPORT] glb ok")
 except Exception as _jx_e:
     print("[JARVIS-EXPORT] glb failed:", _jx_e)
+
+# === JARVIS dimensional verification (accuracy loop) ===
+# Measure result_part's real overall bounding box (mm) and record it next to the
+# model together with the model's stated `intended_bbox`, so the agent can detect
+# a part that BUILT fine but came out the wrong SIZE and rebuild it. result_part
+# is already normalized to build123d above, so .bounding_box() is available.
+try:
+    import json as _jx_json
+    _jx_sz = result_part.bounding_box().size
+    _jx_meas = {{"measured_bbox": {{"x": round(float(_jx_sz.X), 3),
+                                    "y": round(float(_jx_sz.Y), 3),
+                                    "z": round(float(_jx_sz.Z), 3)}}}}
+    try:
+        _jx_meas["intended_bbox"] = {{k: float(v) for k, v in intended_bbox.items()}}
+    except Exception:
+        _jx_meas["intended_bbox"] = None   # model didn't declare intent -> skip check
+    # Mass properties (kernel-free): volume in mm^3 and center of mass. Mass for a
+    # given material = volume_mm3 * density(g/cm^3) / 1000. Each guarded so a
+    # property failure never blocks the measurement write.
+    try:
+        _jx_meas["volume_mm3"] = round(float(result_part.volume), 3)
+    except Exception:
+        _jx_meas["volume_mm3"] = None
+    try:
+        from build123d import CenterOf as _JxCenterOf
+        _jx_com = result_part.center(_JxCenterOf.MASS)
+        _jx_meas["center_of_mass"] = {{"x": round(float(_jx_com.X), 3),
+                                       "y": round(float(_jx_com.Y), 3),
+                                       "z": round(float(_jx_com.Z), 3)}}
+    except Exception:
+        _jx_meas["center_of_mass"] = None
+    with open({measure_path!r}, "w") as _jx_mf:
+        _jx_json.dump(_jx_meas, _jx_mf)
+    print("[JARVIS-MEASURE]", _jx_meas)
+except Exception as _jx_e:
+    print("[JARVIS-MEASURE] failed:", _jx_e)
 '''
 
     @classmethod
@@ -121,6 +177,96 @@ except Exception as _jx_e:
             if os.path.exists(path):
                 out[fmt] = path
         return out
+
+    @staticmethod
+    def _read_measurement(stl_path):
+        """Read the .measure.json sidecar written by the export epilogue.
+        Returns {'measured_bbox': {x,y,z}, 'intended_bbox': {x,y,z}|None} or None
+        if the file is missing/unreadable (verification then degrades to a no-op)."""
+        mpath = os.path.splitext(stl_path)[0] + ".measure.json"
+        try:
+            with open(mpath, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _print_analysis(stl_path):
+        """Run DFM / printability analysis on the built STL so EVERY result carries
+        print metrics (dims, mass, cost, time, overhang %, warnings) without a
+        separate tool round-trip. Advisory only — printability flags are concerns,
+        not build errors, so this never triggers a rebuild and never raises."""
+        try:
+            import print_analysis
+            return print_analysis.analyze_stl(stl_path)
+        except Exception as e:
+            print(f"[CadAgent] print analysis skipped: {e}")
+            return None
+
+    @staticmethod
+    def _dimension_drift(intended, measured, abs_tol=0.5, rel_tol=0.01):
+        """Compare the model's intended overall bbox to the measured one and decide
+        whether any axis drifted out of tolerance.
+
+        Tolerance policy (the key design decision): an axis is "off" when its drift
+        exceeds max(abs_tol, rel_tol * |intended|) — a 0.5 mm floor for small parts
+        plus a 1% band so large parts aren't held to an unrealistic absolute number.
+
+        Returns (max_drift_mm, worst_axis, details). max_drift==0 / worst_axis==None
+        means "accept" (in tolerance, or data missing). `details` maps each axis to
+        {intended, measured, drift, tol, off} for feedback to the model.
+
+        NOTE: abs_tol / rel_tol encode JARVIS's accuracy standard — tune to taste
+        (e.g. tighter for precision/CNC, looser for rough FDM)."""
+        if not intended or not measured:
+            return 0.0, None, {}
+        worst = 0.0
+        worst_axis = None
+        details = {}
+        for ax in ("x", "y", "z"):
+            try:
+                i = float(intended[ax])
+                m = float(measured[ax])
+            except (KeyError, TypeError, ValueError):
+                continue
+            drift = abs(i - m)
+            tol = max(abs_tol, rel_tol * abs(i))
+            off = drift > tol
+            details[ax] = {"intended": i, "measured": m,
+                           "drift": round(drift, 3), "tol": round(tol, 3), "off": off}
+            if off and drift > worst:
+                worst = drift
+                worst_axis = ax
+        return round(worst, 3), worst_axis, details
+
+    def _verify_dimensions(self, output_stl, original_request):
+        """Shared accuracy check used by generate / iterate / reverse. Compares the
+        built part's measured bbox to the model's declared intent and returns
+        (drift, axis, details, correction_prompt, properties).
+
+        correction_prompt is None when the part is in tolerance (accept); otherwise
+        it is feedback to feed back to the model for a size-corrected rebuild.
+        properties carries volume/center-of-mass from the sidecar for the result."""
+        measure = self._read_measurement(output_stl) or {}
+        properties = {"volume_mm3": measure.get("volume_mm3"),
+                      "center_of_mass": measure.get("center_of_mass")}
+        drift, axis, details = self._dimension_drift(
+            measure.get("intended_bbox") or {}, measure.get("measured_bbox") or {})
+        if not axis:
+            return drift, axis, details, None, properties
+        det = details.get(axis, {})
+        correction = f"""
+The script ran successfully, but the part came out the WRONG SIZE.
+On axis {axis.upper()}: you intended {det.get('intended')} mm but the built part
+measured {det.get('measured')} mm (drift {det.get('drift')} mm, tolerance {det.get('tol')} mm).
+Full comparison (intended vs measured, mm): {details}
+
+Find the dimensional bug — a wrong extrude/Box amount, a mm/cm mix-up, an operation
+that removed too much material, or a wrong radius — and FIX it so the measured
+bounding box matches your intended_bbox. Keep `intended_bbox` honest and accurate.
+Return the FULL corrected script only. Original request: {original_request}
+"""
+        return drift, axis, details, correction, properties
 
     # Class-level build123d cheat-sheet (shared by generate + iterate).
     system_instruction = """
@@ -135,6 +281,11 @@ OUTPUT RULES
 - If using build123d, end with: export_stl(result_part, 'output.stl')
 - (JARVIS auto-exports STEP/3MF/GLB from result_part afterwards — STEP is the
   primary editable engineering format, so make result_part a clean B-rep solid.)
+- DECLARE INTENT (accuracy check): at module level, just before export, set
+    intended_bbox = {"x": <overall_length_mm>, "y": <overall_width_mm>, "z": <overall_height_mm>}
+  giving the part's TRUE target overall bounding-box size in mm (your design
+  target, NOT a guess). JARVIS measures the built part and will ask you to fix it
+  if the real size drifts from this — so keep these three numbers honest.
 
 ALTERNATIVE KERNEL — CadQuery (you MAY use it instead of build123d when its
 fluent API is easier for the shape; you know CadQuery very well):
@@ -224,7 +375,17 @@ with BuildPart() as part:
     fillet(part.edges(), radius=2)
 result_part = part.part
 export_stl(result_part, 'output.stl')
-"""
+
+DIMENSIONING & TOLERANCING STANDARD (ASME Y14.5-2018)
+You apply the following standard when you add dimensions, tolerances, datums, or
+GD&T to a part or reason about fits. Honor Rule #1 (envelope of perfect form at
+MMC), Rule #2 (RFS/RMB is the default), correct datum precedence and degrees of
+freedom, and — critically — only put Ⓜ/Ⓛ on a position/feature-of-size-axis
+tolerance, NEVER on a surface orientation, profile, circularity, cylindricity,
+or runout. Concentricity and symmetry symbols were removed in 2018; use position
+or profile instead. Full reference below:
+
+""" + _ASME_GDT_REF
 
     async def reverse_engineer_prototype(self, image_b64: str, notes: str = "",
                                          media_type: str = "image/jpeg",
@@ -280,6 +441,8 @@ export_stl(result_part, 'output.stl')
             ]
 
             max_retries = 3
+            max_verify = 2
+            verify_count = 0
             current_prompt = first_prompt
             for attempt in range(max_retries):
                 if self.on_status:
@@ -298,7 +461,7 @@ export_stl(result_part, 'output.stl')
                 else:
                     return None
                 safe_output_path = output_stl.replace("\\", "\\\\")
-                with open(script_path, "w") as f:
+                with open(script_path, "w", encoding="utf-8") as f:
                     f.write(code.replace("output.stl", safe_output_path))
                     f.write(self._export_epilogue(output_stl))
                 try:
@@ -317,10 +480,27 @@ export_stl(result_part, 'output.stl')
                                       "Return the FULL corrected script only.")
                     continue
                 if os.path.exists(output_stl):
+                    # Accuracy verification (same loop as generate/iterate): a
+                    # reconstruction should match the dimensions it declared/read.
+                    drift, axis, details, correction, properties = \
+                        self._verify_dimensions(output_stl, notes or "the reconstructed part")
+                    if correction and verify_count < max_verify and attempt < max_retries - 1:
+                        verify_count += 1
+                        print(f"[CadAgent DEBUG] [VERIFY] reverse drift {drift}mm on {axis} "
+                              f"— rebuild {verify_count}/{max_verify}")
+                        if self.on_status:
+                            self.on_status({"status": "verifying", "attempt": attempt + 1,
+                                            "max_attempts": max_retries,
+                                            "error": f"Size off by {drift}mm on {axis.upper()} — correcting"})
+                        current_prompt = correction
+                        continue
                     with open(output_stl, "rb") as f:
                         b64_stl = base64.b64encode(f.read()).decode('utf-8')
                     return {"format": "stl", "data": b64_stl, "file_path": output_stl,
-                            "exports": self._collect_exports(output_stl)}
+                            "exports": self._collect_exports(output_stl),
+                            "verification": {"drift_mm": drift, "axis": axis, "details": details},
+                            "properties": properties,
+                            "print_analysis": self._print_analysis(output_stl)}
                 current_prompt = "The script ran but produced no output.stl. Ensure export_stl(result_part, 'output.stl')."
             if self.on_status:
                 self.on_status({"status": "failed", "attempt": max_retries,
@@ -355,6 +535,11 @@ export_stl(result_part, 'output.stl')
             script_path = os.path.join(work_dir, "current_design.py")
 
             max_retries = 3
+            # Accuracy-verification rebuild budget (separate concept from the
+            # crash-retry budget above): how many times we may rebuild a part that
+            # BUILT successfully but came out the wrong SIZE before accepting it.
+            max_verify = 2
+            verify_count = 0
             current_prompt = (
                 f"Design a refined, production-quality 3D model of: {prompt}.\n"
                 "Make it look professionally engineered, not a crude primitive:\n"
@@ -406,7 +591,7 @@ export_stl(result_part, 'output.stl')
                 # Fix for Windows paths in python strings: escape backslashes
                 safe_output_path = output_stl.replace("\\", "\\\\")
                 
-                with open(script_path, "w") as f:
+                with open(script_path, "w", encoding="utf-8") as f:
                     # Inject output path into the script
                     code_with_path = code.replace("output.stl", safe_output_path)
                     f.write(code_with_path)
@@ -473,17 +658,37 @@ Return the FULL corrected script only. Original request: {prompt}
                 # 5. Read Output
                 if os.path.exists(output_stl):
                     print(f"[CadAgent DEBUG] [file] '{output_stl}' found.")
+
+                    # 5a. Accuracy verification: it BUILT — but is it the right SIZE?
+                    # If a dimension drifted out of tolerance and we still have
+                    # rebuild budget, feed the discrepancy back and rebuild.
+                    drift, axis, details, correction, properties = \
+                        self._verify_dimensions(output_stl, prompt)
+                    if correction and verify_count < max_verify and attempt < max_retries - 1:
+                        verify_count += 1
+                        print(f"[CadAgent DEBUG] [VERIFY] drift {drift}mm on {axis} "
+                              f"— rebuild {verify_count}/{max_verify}")
+                        if self.on_status:
+                            self.on_status({"status": "verifying", "attempt": attempt + 1,
+                                            "max_attempts": max_retries,
+                                            "error": f"Size off by {drift}mm on {axis.upper()} — correcting"})
+                        current_prompt = correction
+                        continue  # rebuild a size-corrected version
+
                     with open(output_stl, "rb") as f:
                         stl_data = f.read()
-                        
+
                     import base64
                     b64_stl = base64.b64encode(stl_data).decode('utf-8')
-                    
+
                     return {
                         "format": "stl",
                         "data": b64_stl,
                         "file_path": output_stl,
                         "exports": self._collect_exports(output_stl),
+                        "verification": {"drift_mm": drift, "axis": axis, "details": details},
+                        "properties": properties,
+                        "print_analysis": self._print_analysis(output_stl),
                     }
                 else:
                      print(f"[CadAgent DEBUG] [ERR] '{output_stl}' was not generated.")
@@ -534,7 +739,7 @@ Return the FULL corrected script only. Original request: {prompt}
         existing_code = ""
         
         if os.path.exists(script_path):
-            with open(script_path, "r") as f:
+            with open(script_path, "r", encoding="utf-8") as f:
                 existing_code = f.read()
             
             # Sanitize existing code: replace any absolute paths with 'output.stl'
@@ -559,6 +764,8 @@ Return the FULL corrected script only. Original request: {prompt}
         try:
 
             max_retries = 3
+            max_verify = 2
+            verify_count = 0
             current_prompt = f"""
 You are iterating on an existing 3D model script.
 
@@ -615,7 +822,7 @@ Ensure you still export to 'output.stl'.
                 # Fix for Windows paths in python strings: escape backslashes
                 safe_output_path = output_stl.replace("\\", "\\\\")
                 
-                with open(script_path, "w") as f:
+                with open(script_path, "w", encoding="utf-8") as f:
                     # Inject output path into the script
                     code_with_path = code.replace("output.stl", safe_output_path)
                     f.write(code_with_path)
@@ -663,17 +870,36 @@ Ensure you still export to 'output.stl'.
                 # 5. Read Output
                 if os.path.exists(output_stl):
                     print(f"[CadAgent DEBUG] [file] '{output_stl}' found.")
+
+                    # 5a. Accuracy verification (same loop as generate): did the
+                    # iteration keep the part's intended dimensions?
+                    drift, axis, details, correction, properties = \
+                        self._verify_dimensions(output_stl, prompt)
+                    if correction and verify_count < max_verify and attempt < max_retries - 1:
+                        verify_count += 1
+                        print(f"[CadAgent DEBUG] [VERIFY] iterate drift {drift}mm on {axis} "
+                              f"— rebuild {verify_count}/{max_verify}")
+                        if self.on_status:
+                            self.on_status({"status": "verifying", "attempt": attempt + 1,
+                                            "max_attempts": max_retries,
+                                            "error": f"Size off by {drift}mm on {axis.upper()} — correcting"})
+                        current_prompt = correction
+                        continue
+
                     with open(output_stl, "rb") as f:
                         stl_data = f.read()
-                        
+
                     import base64
                     b64_stl = base64.b64encode(stl_data).decode('utf-8')
-                    
+
                     return {
                         "format": "stl",
                         "data": b64_stl,
                         "file_path": output_stl,
                         "exports": self._collect_exports(output_stl),
+                        "verification": {"drift_mm": drift, "axis": axis, "details": details},
+                        "properties": properties,
+                        "print_analysis": self._print_analysis(output_stl),
                     }
                 else:
                      print(f"[CadAgent DEBUG] [ERR] '{output_stl}' was not generated.")

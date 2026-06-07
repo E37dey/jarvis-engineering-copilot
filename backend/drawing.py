@@ -321,15 +321,20 @@ def make_drawing(source_path, out_base, part_name="PART", material="PETG", secti
     circ = views[primary]["circ"]
     ox, oy = pos[primary]
 
-    # --- GD&T: datums A/B/C + feature control frames (with MMC modifiers) ---
-    datum_flag(fx + F["w"] * 0.5, fy, "A")              # primary: base
+    # --- GD&T: datums A/B/C + feature control frames (ASME Y14.5-2018) ---
+    # Per Y14.5-2018 Rule #2 NOTE (§5.9.1): orientation tolerances applied to a
+    # SURFACE (and profile/circularity/cylindricity/runout) CANNOT take Ⓜ/Ⓛ —
+    # those modifiers are valid only on a feature-of-size axis/center-plane
+    # tolerance (e.g. position of the holes below). So ⊥/∥ on these faces are RFS
+    # (no modifier); only the hole position frame carries Ⓜ.
+    datum_flag(fx + F["w"] * 0.5, fy, "A")              # primary: base (plane, 3 DOF)
     datum_flag(fx, fy + F["h"] * 0.5, "B")             # secondary: left
     datum_flag(fx + F["w"], fy + F["h"] * 0.5, "C")    # tertiary: right
     gx = fx + F["w"] + 6                                # free column in the gap
-    gdt(gx, fy + F["h"] - 5, ["⊥", "0.1Ⓜ", "A", "B"])           # perpendicularity
-    gdt(gx, fy + F["h"] - 13, ["∥", "0.2Ⓜ", "A", "B"])          # parallelism
-    gdt(fx, fy - 20, ["▱", "0.05", "A"])                        # flatness of base
-    if circ and len(circ) >= 2:                                  # true position on holes
+    gdt(gx, fy + F["h"] - 5, ["⊥", "0.1", "A", "B"])            # perpendicularity (surface, RFS)
+    gdt(gx, fy + F["h"] - 13, ["∥", "0.2", "A", "B"])           # parallelism (surface, RFS)
+    gdt(fx, fy - 20, ["▱", "0.05", "A"])                        # flatness of base (form, no datum)
+    if circ and len(circ) >= 2:                                  # true position on holes (FOS axis → MMC OK)
         gdt(ox, oy - 13, ["⊕", "Ø0.5Ⓜ", "A", "BⓂ", "CⓂ"])
 
     # --- title block (bottom-right) ---
@@ -424,5 +429,6 @@ def summary_line(info):
         return info["error"]
     b_ = info["bbox_mm"]
     return (f"Full GD&T drawing ({', '.join(info['views'])} views, {b_[0]}x{b_[1]}x{b_[2]}mm): "
-            "±-toleranced dims, Ø/R callouts, bore H7, datums A/B/C, position/perpendicularity/"
-            "parallelism/flatness frames with MMC, title block + ISO 2768-m notes; SVG + DXF.")
+            "±-toleranced dims, Ø/R callouts, bore H7, datums A/B/C, ASME Y14.5-2018 frames "
+            "(position at MMC; perpendicularity/parallelism/flatness RFS per Rule #2), "
+            "title block + ISO 2768-m notes; SVG + DXF.")
