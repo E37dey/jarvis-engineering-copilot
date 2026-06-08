@@ -2414,13 +2414,33 @@ class AudioLoop:
             except Exception as e:
                 # This catches the ExceptionGroup from TaskGroup or direct exceptions
                 print(f"[ADA DEBUG] [ERR] Connection Error: {e}")
-                
+
                 if self.stop_event.is_set():
                     break
-                
-                print(f"[ADA DEBUG] [RETRY] Reconnecting in {retry_delay} seconds...")
+
+                # Quota exhaustion (free-tier): do NOT hammer reconnect — each attempt
+                # burns more of the tiny quota. Back off long and tell the user once.
+                # The rest of the app (CAD via Claude, tools) keeps working meanwhile.
+                # The error often arrives wrapped in an ExceptionGroup, so inspect its
+                # sub-exceptions too (str(group) alone omits the 'quota' text).
+                err_text = str(e).lower()
+                for sub in getattr(e, "exceptions", []) or []:
+                    err_text += " " + str(sub).lower()
+                if "quota" in err_text or "exceeded" in err_text:
+                    if not getattr(self, "_quota_notified", False):
+                        self._quota_notified = True
+                        print("[ADA DEBUG] [QUOTA] Gemini voice quota exhausted — pausing reconnect (not hammering).")
+                        if self.on_transcription:
+                            self.on_transcription({"sender": "System",
+                                "text": "Gemini voice quota exhausted (free tier). Voice is paused — but CAD generation and the engineering tools still work from the panel."})
+                    retry_delay = 60  # ~1 attempt/min instead of hammering every few seconds
+                else:
+                    self._quota_notified = False
+                    print(f"[ADA DEBUG] [RETRY] Reconnecting in {retry_delay} seconds...")
+
                 await asyncio.sleep(retry_delay)
-                retry_delay = min(retry_delay * 2, 10) # Exponential backoff capped at 10s
+                if "quota" not in err_text and "exceeded" not in err_text:
+                    retry_delay = min(retry_delay * 2, 10)  # exponential backoff capped at 10s
                 is_reconnect = True # Next loop will be a reconnect
                 
             finally:
