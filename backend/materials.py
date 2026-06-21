@@ -93,8 +93,13 @@ def get_material(name: str):
     for k, m in MATERIALS.items():
         if key in k or key in m.name.lower():
             return m
+    # Token-level alias match: an alias must be a WHOLE word in the input (or the
+    # input a substring of the alias). Avoids short aliases like 'al'/'ti' falsely
+    # matching as substrings of unrelated words and returning the wrong material
+    # into a safety-critical stress calc.
+    tokens = set(key.replace("-", " ").replace("_", " ").split())
     for alias, k in ALIASES.items():
-        if key in alias or alias in key:
+        if alias in tokens or key in alias:
             return MATERIALS[k]
     return None
 

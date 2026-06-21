@@ -37,8 +37,8 @@ def _normalize_for_speech(text):
 
 # Default premade voice: "Daniel" — British, deep, authoritative. A good JARVIS.
 DEFAULT_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"
-# Flash model: lowest latency (good for snappy conversation). Override via env.
-DEFAULT_MODEL_ID = "eleven_flash_v2_5"
+# Turbo model: high clarity with still-low latency (Flash is faster but muddier).
+DEFAULT_MODEL_ID = "eleven_turbo_v2_5"
 
 
 class JarvisVoice:
@@ -58,9 +58,10 @@ class JarvisVoice:
         """Async generator yielding raw PCM (24kHz, 16-bit mono) chunks for `text`."""
         if not self.enabled or not text or not text.strip():
             return
-        # optimize_streaming_latency trades a little quality for faster first audio.
+        # optimize_streaming_latency trades quality for faster first audio — level 3 was
+        # muddy; 1 keeps speech clear while staying responsive.
         url = (f"{ELEVEN_BASE}/text-to-speech/{self.voice_id}/stream"
-               f"?output_format=pcm_24000&optimize_streaming_latency=3")
+               f"?output_format=pcm_24000&optimize_streaming_latency=1")
         payload = {
             "text": _normalize_for_speech(text.strip()),
             "model_id": self.model_id,

@@ -19,6 +19,16 @@ from pathlib import Path
 
 
 
+# Windows consoles default to cp1252, which makes print() raise UnicodeEncodeError
+# on Hebrew, em-dashes, and engineering symbols (Ø, ±, °) — and an exception in a
+# socket handler's logging line silently kills that handler. Force UTF-8 so logging
+# can never crash a request.
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 # Ensure we can import ada
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
@@ -70,6 +80,11 @@ audio_loop = None
 broken_part_agent = None  # lazy-init BrokenPartAgent (Phase 3 diagnosis)
 loop_task = None
 authenticator = None
+
+# Brain selector: 'claude' = Gemini-free voice loop (local Whisper -> Claude +
+# engineering tools -> ElevenLabs); 'gemini' = the original Gemini Live AudioLoop.
+# Default to Claude — no free-tier quota wall. Override with JARVIS_BRAIN=gemini.
+BRAIN = os.getenv("JARVIS_BRAIN", "claude").lower()
 kasa_agent = KasaAgent()
 SETTINGS_FILE = "settings.json"
 
@@ -300,32 +315,52 @@ async def start_audio(sid, data=None):
 
     # Initialize ADA
     try:
-        print(f"Initializing AudioLoop with device_index={device_index}")
-        audio_loop = ada.AudioLoop(
-            video_mode="none", 
-            on_audio_data=on_audio_data,
-            on_cad_data=on_cad_data,
-            on_web_data=on_web_data,
-            on_transcription=on_transcription,
-            on_tool_confirmation=on_tool_confirmation,
-            on_cad_status=on_cad_status,
-            on_cad_thought=on_cad_thought,
-            on_print_analysis=on_print_analysis,
-            on_project_update=on_project_update,
-            on_device_update=on_device_update,
-            on_error=on_error,
+        if BRAIN == "claude":
+            # Gemini-free brain: local Whisper STT -> Claude (+ engineering tools)
+            # -> ElevenLabs TTS. Reuses the same frontend callbacks; CAD + chat
+            # handlers reach it through .cad_agent / .project_manager unchanged.
+            from voice_loop import JarvisVoiceLoop
 
-            input_device_index=device_index,
-            input_device_name=device_name,
-            kasa_agent=kasa_agent
-        )
-        print("AudioLoop initialized successfully.")
+            def on_voice_status(s):
+                if s:
+                    asyncio.create_task(sio.emit('status', {'msg': s}))
 
-        # Apply current permissions
-        audio_loop.update_permissions(SETTINGS["tool_permissions"])
-        
-        # Check initial mute state
-        if data and data.get('muted', False):
+            audio_loop = JarvisVoiceLoop(
+                input_device_index=device_index,
+                on_transcription=on_transcription,
+                on_cad_data=on_cad_data,
+                on_audio_data=on_audio_data,
+                on_status=on_voice_status,
+                on_cad_status=on_cad_status,
+                on_cad_thought=on_cad_thought,
+            )
+            print("JarvisVoiceLoop (Claude brain) initialized.")
+        else:
+            print(f"Initializing AudioLoop with device_index={device_index}")
+            audio_loop = ada.AudioLoop(
+                video_mode="none",
+                on_audio_data=on_audio_data,
+                on_cad_data=on_cad_data,
+                on_web_data=on_web_data,
+                on_transcription=on_transcription,
+                on_tool_confirmation=on_tool_confirmation,
+                on_cad_status=on_cad_status,
+                on_cad_thought=on_cad_thought,
+                on_print_analysis=on_print_analysis,
+                on_project_update=on_project_update,
+                on_device_update=on_device_update,
+                on_error=on_error,
+
+                input_device_index=device_index,
+                input_device_name=device_name,
+                kasa_agent=kasa_agent
+            )
+            print("AudioLoop initialized successfully.")
+            # Apply current permissions (Gemini loop has the full tool surface)
+            audio_loop.update_permissions(SETTINGS["tool_permissions"])
+
+        # Check initial mute state (Gemini loop only — the voice loop is push-to-talk)
+        if data and data.get('muted', False) and hasattr(audio_loop, 'set_paused'):
             print("Starting with Audio Paused")
             audio_loop.set_paused(True)
 
@@ -405,17 +440,20 @@ async def monitor_printers_loop():
 
 @sio.event
 async def stop_audio(sid):
-    global audio_loop
+    global audio_loop, loop_task
     if audio_loop:
-        audio_loop.stop() 
+        audio_loop.stop()
         print("Stopping Audio Loop")
+        if loop_task and not loop_task.done():
+            loop_task.cancel()   # otherwise the old run() task orphans + leaks
+        loop_task = None
         audio_loop = None
         await sio.emit('status', {'msg': 'A.D.A Stopped'})
 
 @sio.event
 async def pause_audio(sid):
     global audio_loop
-    if audio_loop:
+    if audio_loop and hasattr(audio_loop, 'set_paused'):
         audio_loop.set_paused(True)
         print("Pausing Audio")
         await sio.emit('status', {'msg': 'Audio Paused'})
@@ -423,7 +461,7 @@ async def pause_audio(sid):
 @sio.event
 async def resume_audio(sid):
     global audio_loop
-    if audio_loop:
+    if audio_loop and hasattr(audio_loop, 'set_paused'):
         audio_loop.set_paused(False)
         print("Resuming Audio")
         await sio.emit('status', {'msg': 'Audio Resumed'})
@@ -433,20 +471,28 @@ async def ptt_start(sid):
     """Push-to-talk pressed: stop any JARVIS speech (barge-in), open the mic, and
     mark the start of the user's turn (manual VAD)."""
     global audio_loop
-    if audio_loop:
+    if not audio_loop:
+        return
+    if hasattr(audio_loop, 'ptt_start'):     # JarvisVoiceLoop (Claude brain)
+        audio_loop.ptt_start()
+    else:                                    # AudioLoop (Gemini)
         audio_loop.clear_audio_queue()       # stop JARVIS + reset half-duplex
         await audio_loop.begin_turn()        # activity_start
         audio_loop.set_paused(False)         # start streaming mic
-        print("[PTT] Mic OPEN")
+    print("[PTT] Mic OPEN")
 
 @sio.event
 async def ptt_stop(sid):
     """Push-to-talk released: stop the mic and mark turn end so Gemini replies."""
     global audio_loop
-    if audio_loop:
+    if not audio_loop:
+        return
+    if hasattr(audio_loop, 'ptt_stop'):      # JarvisVoiceLoop (Claude brain)
+        audio_loop.ptt_stop()
+    else:                                    # AudioLoop (Gemini)
         audio_loop.set_paused(True)          # stop reading new mic audio
         await audio_loop.end_turn()          # flush buffered audio + activity_end
-        print("[PTT] Mic CLOSED")
+    print("[PTT] Mic CLOSED")
 
 @sio.event
 async def analyze_document(sid, data):
@@ -454,6 +500,7 @@ async def analyze_document(sid, data):
     Claude analyses it; JARVIS speaks a confirmation and keeps the analysis in context."""
     global audio_loop, broken_part_agent
     import base64
+    print(f"[analyze_document] EVENT RECEIVED from {sid}", flush=True)
     try:
         raw = (data or {}).get("data", "")
         if "," in raw:
@@ -461,6 +508,7 @@ async def analyze_document(sid, data):
         doc_bytes = base64.b64decode(raw)
         mime = (data or {}).get("mime", "")
         name = (data or {}).get("name", "")
+        print(f"[analyze_document] UPLOAD: name='{name}' mime='{mime}' bytes={len(doc_bytes)}", flush=True)
         question = (data or {}).get("question", "")
         await sio.emit('document_status', {'status': 'analyzing', 'name': name})
 
@@ -471,10 +519,14 @@ async def analyze_document(sid, data):
 
         await sio.emit('document_analysis', {'name': name, 'summary': summary})
         if audio_loop:
-            await audio_loop.ingest_document(summary, name)
-            # Stash image uploads so image_to_cad (cad3dify) can convert a 2D drawing -> 3D.
+            # Stash image uploads FIRST so image_to_cad (cad3dify) can convert a 2D
+            # drawing -> 3D even if this loop doesn't ingest documents into context.
             if mime.startswith("image") and getattr(audio_loop, "__dict__", None) is not None:
                 audio_loop._last_uploaded_image = {"data": raw, "mime": mime, "name": name}
+            # Feed the analysis into the model's context (Gemini loop = session;
+            # Claude voice loop = conversation history). Guard: not every loop has it.
+            if hasattr(audio_loop, "ingest_document"):
+                await audio_loop.ingest_document(summary, name)
     except Exception as e:
         import traceback
         print(f"[analyze_document] error: {e}", flush=True)
@@ -636,6 +688,14 @@ async def user_input(sid, data):
     
     if not audio_loop:
         print("[SERVER DEBUG] [Error] Audio loop is None. Cannot send text.")
+        return
+
+    # Claude voice loop: typed text runs the same brain pipeline as speech (no STT).
+    if hasattr(audio_loop, 'submit_text'):
+        if text:
+            if audio_loop.project_manager:
+                audio_loop.project_manager.log_chat("User", text)
+            audio_loop.submit_text(text)
         return
 
     if not audio_loop.session:

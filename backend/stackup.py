@@ -113,8 +113,12 @@ def analyze_stack(contributors, requirement=None, samples=10000,
             "std": round(mc_std, 4),
             "min": round(results[0], 4),
             "max": round(results[-1], 4),
-            "p0_135": round(results[int(0.00135 * n)], 4),   # ~ -3σ
-            "p99_865": round(results[min(int(0.99865 * n), n - 1)], 4),  # ~ +3σ
+            # Parametric ±3σ band (mean ± 3·std) — the conventional statistical bounds.
+            "minus_3sigma": round(mc_mean - 3 * mc_std, 4),
+            "plus_3sigma": round(mc_mean + 3 * mc_std, 4),
+            # Empirical sample quantiles (order statistics) — a diagnostic, NOT σ bounds.
+            "empirical_p0_135": round(results[int(0.00135 * n)], 4),
+            "empirical_p99_865": round(results[min(int(0.99865 * n), n - 1)], 4),
         }
 
         if requirement:

@@ -140,12 +140,12 @@ const ToolsModule = ({
                     <ScanSearch size={24} />
                 </button>
 
-                {/* Document / datasheet ingestion (Phase 6c) */}
+                {/* Document / datasheet ingestion + 2D drawing -> 3D (Phase 6c) */}
                 <button
                     onClick={onAnalyzeDoc}
                     disabled={!isConnected}
-                    aria-label="Upload a document or datasheet for JARVIS to analyze"
-                    data-tip="Analyze document"
+                    aria-label="Upload a document, datasheet, or 2D drawing. A 2D drawing is converted into a 3D model."
+                    data-tip="Upload document / 2D drawing → 3D"
                     className={`j-press p-3 rounded-full border-2 ${!isConnected
                         ? 'border-gray-800 text-gray-800 cursor-not-allowed'
                         : 'border-cyan-800 text-cyan-600 hover:border-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/10'

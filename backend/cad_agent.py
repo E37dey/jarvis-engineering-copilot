@@ -7,6 +7,7 @@ import subprocess
 import sys
 from datetime import datetime
 import anthropic
+import httpx
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 from typing import List, Optional
@@ -32,6 +33,61 @@ def _load_asme_gdt_reference():
 _ASME_GDT_REF = _load_asme_gdt_reference()
 
 
+def _render_stl_b64(stl_path, max_tris=20000):
+    """Render a binary STL to base64 PNG(s) from an isometric + top view using
+    matplotlib (CPU-only, headless-safe). Lets Claude SEE the generated model and
+    compare it to the source drawing. Returns a list of base64 PNGs, or [] on any
+    failure (so the caller degrades to no visual check)."""
+    try:
+        import struct, io, base64
+        import numpy as np
+        with open(stl_path, "rb") as f:
+            data = f.read()
+        if len(data) < 84:
+            return []
+        count = struct.unpack("<I", data[80:84])[0]
+        if count == 0 or len(data) < 84 + count * 50:
+            return []  # not a well-formed binary STL
+        arr = np.frombuffer(data[84:84 + count * 50], dtype=np.uint8).reshape(count, 50)
+        tris = arr[:, 12:48].copy().view("<f4").reshape(count, 3, 3)
+        if count > max_tris:                       # keep matplotlib responsive
+            tris = tris[np.linspace(0, count - 1, max_tris).astype(int)]
+
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+        pts = tris.reshape(-1, 3)
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        center = (lo + hi) / 2.0
+        span = (float((hi - lo).max()) / 2.0) or 1.0
+        imgs = []
+        for elev, azim in [(22, -60), (89, -90)]:  # isometric, then top-down
+            fig = plt.figure(figsize=(4, 4))
+            ax = fig.add_subplot(111, projection="3d")
+            ax.add_collection3d(Poly3DCollection(
+                tris, facecolor=(0.6, 0.72, 0.85), edgecolor=(0.1, 0.1, 0.15),
+                linewidths=0.1))
+            ax.set_xlim(center[0] - span, center[0] + span)
+            ax.set_ylim(center[1] - span, center[1] + span)
+            ax.set_zlim(center[2] - span, center[2] + span)
+            try:
+                ax.set_box_aspect((1, 1, 1))
+            except Exception:
+                pass
+            ax.view_init(elev=elev, azim=azim)
+            ax.set_axis_off()
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=80, bbox_inches="tight")
+            plt.close(fig)
+            imgs.append(base64.b64encode(buf.getvalue()).decode())
+        return imgs
+    except Exception as e:
+        print(f"[CadAgent] render failed: {type(e).__name__}: {e}")
+        return []
+
+
 class CadAgent:
     def __init__(self, on_thought=None, on_status=None):
         # Claude writes build123d code far more reliably than small models.
@@ -47,7 +103,7 @@ class CadAgent:
         try:
             async with self.client.messages.stream(
                 model=self.model,
-                max_tokens=8000,
+                max_tokens=16000,  # room for complex scripts without being slow
                 system=self.system_instruction,
                 thinking={"type": "adaptive", "display": "summarized"},
                 messages=[{"role": "user", "content": current_prompt}],
@@ -60,14 +116,117 @@ class CadAgent:
                         elif d.type == "text_delta":
                             raw_content += d.text
             return raw_content
-        except (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIStatusError) as e:
+        except (anthropic.APIStatusError, anthropic.APIConnectionError, httpx.HTTPError) as e:
+            # Includes mid-stream connection drops (RemoteProtocolError / incomplete
+            # chunked read) that leak through as raw httpx errors on long generations.
             wait = 5 * (attempt + 1)
-            print(f"[CadAgent DEBUG] [WAIT] Transient API error, retrying in {wait}s: {str(e)[:90]}", flush=True)
+            print(f"[CadAgent DEBUG] [WAIT] Transient API/connection error, retrying in {wait}s: {str(e)[:90]}", flush=True)
             if self.on_status:
                 self.on_status({"status": "retrying", "attempt": attempt + 1,
                                 "max_attempts": max_retries, "error": "Model busy, retrying…"})
             await asyncio.sleep(wait)
             return None
+
+    async def _visual_compare(self, drawing_b64, drawing_media, render_b64s, script, notes=""):
+        """Show Claude the original drawing next to renders of the generated model and
+        ask whether they match. Returns {'match': bool, 'corrections': str}, or None on
+        error (caller then keeps the model as-is)."""
+        content = [
+            {"type": "text", "text": "TARGET — the original 2D engineering drawing to reproduce:"},
+            {"type": "image", "source": {"type": "base64", "media_type": drawing_media, "data": drawing_b64}},
+            {"type": "text", "text": "RESULT — renders of the 3D model the script produced (isometric, then top):"},
+        ]
+        for b in render_b64s:
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b}})
+        content.append({"type": "text", "text": (
+            "Does the 3D RESULT match the overall geometry of the TARGET drawing — correct number of "
+            "bodies, overall shape, major features and proportions? Ignore colour, lighting and render "
+            "quality. Reply with EXACTLY one of:\n"
+            "MATCH\n"
+            "MISMATCH: <specific, actionable corrections — which bodies/features are missing or wrong, "
+            "e.g. 'should be a swept 90-degree elbow, not a flat plate; add the round flange on top and "
+            "the hollow bore through it'>")})
+        try:
+            resp = await self.client.messages.create(
+                model=self.model, max_tokens=1000,
+                messages=[{"role": "user", "content": content}])
+            text = "".join(b.text for b in resp.content if b.type == "text").strip()
+        except Exception as e:
+            print(f"[CadAgent] visual compare failed: {type(e).__name__}: {e}")
+            return None
+        if "MISMATCH" in text.upper():
+            corr = text.split(":", 1)[1].strip() if ":" in text else text
+            return {"match": False, "corrections": corr}
+        return {"match": True, "corrections": ""}
+
+    async def _visual_review(self, render_b64s, request, script):
+        """Render-based SELF-REVIEW for a text-generated part: a senior mechanical
+        design engineer looks at renders of the built model and judges whether it
+        correctly and professionally realises the request — catching wrong, crude,
+        or incomplete geometry that the dimension check can't see. Returns
+        {'match', 'corrections', 'correction_prompt'} or None on error."""
+        content = [{"type": "text", "text": (
+            f"A 3D part was generated for this request:\n\"{request}\"\n\n"
+            "Below are renders of the ACTUAL model produced (isometric, then top). As a "
+            "senior mechanical design engineer, judge whether the model correctly and "
+            "PROFESSIONALLY realises the request: right overall form and features, sensible "
+            "proportions, fillets where needed, nothing missing / crude / broken / "
+            "floating. Ignore colour and lighting. Reply with EXACTLY one of:\n"
+            "MATCH\n"
+            "MISMATCH: <specific geometry problems and how to fix them — wrong or missing "
+            "features, bad proportions, crude or incorrect shape>")}]
+        for b in render_b64s:
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b}})
+        try:
+            resp = await self.client.messages.create(
+                model=self.model, max_tokens=1000,
+                messages=[{"role": "user", "content": content}])
+            text = "".join(b.text for b in resp.content if b.type == "text").strip()
+        except Exception as e:
+            print(f"[CadAgent] visual review failed: {type(e).__name__}: {e}")
+            return None
+        if "MISMATCH" not in text.upper():
+            return {"match": True, "corrections": "", "correction_prompt": ""}
+        corr = text.split(":", 1)[1].strip() if ":" in text else text
+        cp = (f"Your generated model does NOT correctly or professionally realise the "
+              f"request \"{request}\". A senior design engineer reviewing a render of it found:\n"
+              f"{corr}\n\nYour previous script:\n```python\n{script}\n```\n\n"
+              "Return the FULL corrected build123d script that fixes these so the part is a "
+              "correct, professionally-engineered realisation. Keep the build123d API rules "
+              "and keep intended_bbox honest.")
+        return {"match": False, "corrections": corr, "correction_prompt": cp}
+
+    async def _read_drawing(self, image_b64, media_type, notes=""):
+        """STAGE 1 of 2D->3D: a senior drafting engineer reads the drawing and writes a
+        precise, structured BUILD SPEC for a CAD programmer who CANNOT see the drawing —
+        separating 'understand the drawing' from 'write the code', which is where one-shot
+        reconstruction fails. Returns the spec text, or '' on failure."""
+        persona = (
+            "You are a senior drafting / CAD engineer. You read a 2D engineering drawing and "
+            "hand a precise, unambiguous BUILD SPEC to a CAD programmer who CANNOT see the "
+            "drawing. Be concrete and complete; every dimension in millimetres.")
+        content = [
+            {"type": "text", "text": (
+                "Read this engineering drawing and produce the build spec:\n"
+                "1. PART TYPE and overall 3D form in ONE sentence (use the isometric / 3D / "
+                "rendered view as ground truth for the shape if one is present).\n"
+                "2. CONSTRUCTION METHOD per body: extrude / revolve / sweep / loft — with the "
+                "base profile and the axis or path.\n"
+                "3. BODIES & FEATURES: list EVERY body, hole, bore, boss, flange, fillet, "
+                "chamfer, rib — each with its size and location.\n"
+                "4. DIMENSIONS: every dimension you can read, each tied to its feature (mm): "
+                "lengths, Ø diameters, R radii, bolt circles, hole patterns, thicknesses.\n"
+                "5. Flag any dimension you had to infer. User notes: " + (notes or "(none)"))},
+            {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
+        ]
+        try:
+            resp = await self.client.messages.create(
+                model=self.model, max_tokens=1500, system=persona,
+                messages=[{"role": "user", "content": content}])
+            return "".join(b.text for b in resp.content if b.type == "text").strip()
+        except Exception as e:
+            print(f"[CadAgent] drawing read failed: {type(e).__name__}: {e}")
+            return ""
 
     # Engineering interchange formats we emit from one build123d model
     # (text-to-cad inspired: STEP is the editable, parametric "source of truth";
@@ -409,17 +568,45 @@ or profile instead. Full reference below:
 
             if mode == "drawing":
                 re_instructions = (
-                    "2D-CAD-TO-3D TASK — this image is a 2D engineering/CAD DRAWING (orthographic "
-                    "views and/or dimensions). Reconstruct the exact 3D solid it describes as a "
-                    "clean PARAMETRIC build123d model.\n"
-                    "1. Read the views (front/top/side/section) and figure out the 3D form they imply.\n"
-                    "2. READ THE DIMENSIONS printed on the drawing and use them EXACTLY (in mm). If a "
-                    "dimension is missing, infer it proportionally and note the assumption in a comment.\n"
-                    "3. Start with a comment block listing the dimensions you used so the user can verify.\n"
-                    "4. Build ONE clean result_part (primitives + holes/fillets/extrudes/revolves) that "
-                    "matches ALL given views. Follow the build123d API rules above.\n"
+                    "2D-CAD-TO-3D TASK — this image is a 2D engineering/CAD DRAWING: orthographic "
+                    "views, SECTION views (A-A), DETAIL views, dimensions, and often an ISOMETRIC / "
+                    "pictorial / rendered 3D view. Reconstruct the COMPLETE 3D solid as a clean "
+                    "PARAMETRIC build123d model.\n"
+                    "1. FIRST locate any isometric / pictorial / rendered 3D view — that is the GROUND "
+                    "TRUTH for the overall shape. Reproduce EVERY major body shown there. Do NOT "
+                    "collapse the part into a single flat plate — that is the most common mistake.\n"
+                    "2. Choose the construction method PER body: extrude (prismatic), REVOLVE "
+                    "(round / axisymmetric parts), SWEEP along a path (pipes, ELBOWS, bent tubes, "
+                    "ducts — take the cross-section from the SECTION view and the bend radius / "
+                    "centreline from the curved view), or loft. A pipe elbow = a swept or revolved "
+                    "tube WITH A WALL THICKNESS and usually a FLANGE at each end (each flange a plate "
+                    "or disc with a bolt-hole pattern and a central bore).\n"
+                    "3. Use the SECTION views for internal features: bore diameters, wall thickness, "
+                    "counterbores. Use DETAIL views for local features (flange thickness, hole sizes).\n"
+                    "4. READ THE DIMENSIONS printed on the drawing and use them EXACTLY (in mm) — every "
+                    "diameter (Ø), radius (R), bolt-circle, hole pattern, and length. Infer any missing "
+                    "dimension proportionally and note the assumption in a comment.\n"
+                    "5. Start with a comment block listing each BODY and the key dimensions you used.\n"
+                    "6. Build ONE combined result_part = the union of all bodies (e.g. swept duct + "
+                    "both flanges + bolt holes + bore), matching BOTH the 3D view and all orthographic "
+                    "/ section views. Follow the build123d API rules above.\n"
                     f"User notes about the drawing: {notes or '(none)'}"
                 )
+                # STAGE 1: read the drawing into a structured spec first, then build from
+                # spec + image (separates 'understand the drawing' from 'write the code').
+                print("[CadAgent DEBUG] [DRAW] reading drawing into a build spec…")
+                if self.on_status:
+                    self.on_status({"status": "generating", "attempt": 1,
+                                    "max_attempts": 4, "error": "Reading the drawing…"})
+                spec = await self._read_drawing(image_b64, media_type, notes)
+                if spec:
+                    print(f"[CadAgent DEBUG] [DRAW] spec extracted ({len(spec)} chars)")
+                    re_instructions = (
+                        "A senior drafting engineer has READ this drawing and extracted the "
+                        "build spec below. Use it TOGETHER with the image — trust its feature "
+                        "list and dimensions, and build EVERY body it lists.\n\n"
+                        "=== BUILD SPEC FROM THE DRAWING ===\n" + spec
+                        + "\n\n=== NOW BUILD IT ===\n" + re_instructions)
             else:
                 re_instructions = (
                     "REVERSE ENGINEERING TASK — reconstruct the real physical part in this photo "
@@ -440,9 +627,11 @@ or profile instead. Full reference below:
                 {"type": "text", "text": re_instructions},
             ]
 
-            max_retries = 3
+            max_retries = 4 if mode == "drawing" else 3
             max_verify = 2
             verify_count = 0
+            max_visual = 1 if mode == "drawing" else 0   # one render-compare-refine pass
+            visual_count = 0
             current_prompt = first_prompt
             for attempt in range(max_retries):
                 if self.on_status:
@@ -466,7 +655,7 @@ or profile instead. Full reference below:
                     f.write(self._export_epilogue(output_stl))
                 try:
                     proc = await asyncio.to_thread(subprocess.run, [sys.executable, script_path],
-                                                   capture_output=True, text=True)
+                                                   capture_output=True, text=True, timeout=120)
                     stderr = proc.stderr
                 except Exception as e:
                     proc = type('obj', (object,), {'returncode': 1})(); stderr = str(e)
@@ -494,6 +683,32 @@ or profile instead. Full reference below:
                                             "error": f"Size off by {drift}mm on {axis.upper()} — correcting"})
                         current_prompt = correction
                         continue
+                    # VISUAL render-compare-refine (drawing mode): render the model and
+                    # let Claude check it against the drawing; feed back any mismatch.
+                    if mode == "drawing" and visual_count < max_visual and attempt < max_retries - 1:
+                        renders = await asyncio.to_thread(_render_stl_b64, output_stl)
+                        if renders:
+                            verdict = await self._visual_compare(image_b64, media_type, renders, code, notes)
+                            if verdict and not verdict["match"]:
+                                visual_count += 1
+                                print(f"[CadAgent DEBUG] [VISUAL] render != drawing — refine "
+                                      f"{visual_count}/{max_visual}: {verdict['corrections'][:90]}")
+                                if self.on_status:
+                                    self.on_status({"status": "verifying", "attempt": attempt + 1,
+                                                    "max_attempts": max_retries,
+                                                    "error": "Comparing render to the drawing — refining shape"})
+                                current_prompt = [
+                                    {"type": "text", "text": "TARGET drawing to reproduce:"},
+                                    {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
+                                    {"type": "text", "text": "Your previous script produced this 3D render:"},
+                                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": renders[0]}},
+                                    {"type": "text", "text": (
+                                        f"The 3D model does NOT match the drawing:\n{verdict['corrections']}\n\n"
+                                        f"Previous script:\n```python\n{code}\n```\n\n"
+                                        "Return the FULL corrected build123d script so the 3D model matches "
+                                        "the drawing. Keep the build123d API rules.")},
+                                ]
+                                continue
                     with open(output_stl, "rb") as f:
                         b64_stl = base64.b64encode(f.read()).decode('utf-8')
                     return {"format": "stl", "data": b64_stl, "file_path": output_stl,
@@ -540,6 +755,8 @@ or profile instead. Full reference below:
             # BUILT successfully but came out the wrong SIZE before accepting it.
             max_verify = 2
             verify_count = 0
+            max_visual = 1   # render-and-review passes (catch wrong / crude geometry)
+            visual_count = 0
             current_prompt = (
                 f"Design a refined, production-quality 3D model of: {prompt}.\n"
                 "Make it look professionally engineered, not a crude primitive:\n"
@@ -610,12 +827,13 @@ or profile instead. Full reference below:
                         subprocess.run,
                         [sys.executable, script_path],
                         capture_output=True,
-                        text=True
+                        text=True,
+                        timeout=120
                     )
                     stdout, stderr = proc.stdout, proc.stderr
                 except Exception as e:
                      print(f"[CadAgent DEBUG] [ERR] Subprocess run failed: {e}")
-                     proc = type('obj', (object,), {'returncode': 1})
+                     proc = type('obj', (object,), {'returncode': 1})()
                      stdout = ""
                      stderr = str(e)
                 
@@ -674,6 +892,25 @@ Return the FULL corrected script only. Original request: {prompt}
                                             "error": f"Size off by {drift}mm on {axis.upper()} — correcting"})
                         current_prompt = correction
                         continue  # rebuild a size-corrected version
+
+                    # 5b. Visual self-review: render the part and have a senior design
+                    # engineer judge whether it correctly / professionally realises the
+                    # request — refine if the geometry is wrong or crude (the size check
+                    # can't see shape/feature errors).
+                    if visual_count < max_visual and attempt < max_retries - 1:
+                        renders = await asyncio.to_thread(_render_stl_b64, output_stl)
+                        if renders:
+                            verdict = await self._visual_review(renders, prompt, code)
+                            if verdict and not verdict["match"]:
+                                visual_count += 1
+                                print(f"[CadAgent DEBUG] [VISUAL] geometry off — refine "
+                                      f"{visual_count}/{max_visual}: {verdict['corrections'][:90]}")
+                                if self.on_status:
+                                    self.on_status({"status": "verifying", "attempt": attempt + 1,
+                                                    "max_attempts": max_retries,
+                                                    "error": "Reviewing the geometry — refining"})
+                                current_prompt = verdict["correction_prompt"]
+                                continue
 
                     with open(output_stl, "rb") as f:
                         stl_data = f.read()
@@ -842,7 +1079,8 @@ Ensure you still export to 'output.stl'.
                         subprocess.run,
                         [sys.executable, script_path],
                         capture_output=True,
-                        text=True
+                        text=True,
+                        timeout=120
                     )
                     stdout, stderr = proc.stdout, proc.stderr
                 except Exception as e:

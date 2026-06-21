@@ -60,17 +60,31 @@ def section_properties(section, *, width_mm=None, height_mm=None,
     raise ValueError(f"unknown section '{section}' (use rect / circle / tube)")
 
 
+# Closed-form method behind each result — surfaced for traceability so an engineer
+# can verify the number rather than trust it blindly.
+_METHOD = {
+    "axial": "σ = F/A ; FoS = sy/σ",
+    "bending_cantilever": "M = F·L ; σ = M·c/I ; δ = F·L³/(3EI) ; FoS = sy/σ",
+    "bending_simply_supported": "M = F·L/4 ; σ = M·c/I ; δ = F·L³/(48EI) ; FoS = sy/σ",
+    "torsion": "τ = T·c/J ; τ_allow = 0.577·sy (von Mises) ; FoS = τ_allow/τ",
+    "buckling": "P_euler = π²EI/(KL)² ; governing = min(P_euler, sy·A) ; FoS = governing/F",
+}
+
+
 # ── Verdict policy (tunable) ────────────────────────────────────────────────
-def _verdict(fos):
-    """Map a safety factor to a verdict. Static-ductile rule of thumb: >=2 is
-    comfortable, 1.5-2 acceptable-but-thin, <1.5 risky, <1 fails."""
+def _verdict(fos, brittle=False):
+    """Map a safety factor to a verdict. Static-DUCTILE rule of thumb: >=2 is
+    comfortable, 1.5-2 acceptable-but-thin, <1.5 risky, <1 fails. For BRITTLE /
+    printed parts (no yielding warning, anisotropic, process scatter) demand more
+    margin — shift every threshold up by 0.5."""
     if fos is None:
         return "UNKNOWN"
-    if fos >= 2.0:
+    bump = 0.5 if brittle else 0.0
+    if fos >= 2.0 + bump:
         return "PASS"
-    if fos >= 1.5:
+    if fos >= 1.5 + bump:
         return "MARGINAL"
-    if fos >= 1.0:
+    if fos >= 1.0 + bump:
         return "RISKY"
     return "FAIL"
 
@@ -158,23 +172,42 @@ def analyze(analysis, material, section="rect", *, force_n=None, torque_nmm=None
             if force_n is None or length_mm is None:
                 return {"ok": False, "error": "buckling needs force_n (axial compressive) and length_mm"}
             L = float(length_mm)
-            Pcr = (math.pi ** 2 * mat.E_MPa * I) / (end_condition_K * L) ** 2  # N
-            fos = Pcr / abs(force_n) if force_n else None
-            report.update(critical_load_N=round(Pcr, 1),
+            P_euler = (math.pi ** 2 * mat.E_MPa * I) / (end_condition_K * L) ** 2  # N, elastic
+            P_squash = sy * A                                                       # N, yield/crush
+            # Short columns YIELD before they buckle — the governing capacity is the
+            # SMALLER of the Euler critical load and the squash (yield) load. Without
+            # this cap a stubby column reports a huge buckling FoS while it actually
+            # crushes first.
+            governing = min(P_euler, P_squash)
+            mode = "buckling" if P_euler <= P_squash else "yield (short column)"
+            fos = governing / abs(force_n) if force_n else None
+            report.update(euler_critical_load_N=round(P_euler, 1),
+                          squash_yield_load_N=round(P_squash, 1),
+                          governing_load_N=round(governing, 1),
+                          governing_mode=mode,
                           applied_load_N=round(abs(force_n), 1),
                           end_condition_K=end_condition_K,
                           safety_factor=round(fos, 2) if fos else None)
-            report["note"] = ("Euler buckling is elastic; also check that the "
-                              "critical stress stays below yield for short columns.")
+            report["note"] = (f"Governing mode: {mode}. FoS is against the lesser of Euler "
+                              "buckling and yield (squash), so short columns aren't over-rated.")
         else:
             return {"ok": False, "error": f"unknown analysis '{analysis}'"}
 
         fos = report.get("safety_factor")
-        report["verdict"] = _verdict(fos)
+        report["verdict"] = _verdict(fos, brittle=mat.fdm)
         report["recommendation"] = _recommend(report["verdict"], a)
         report["section_properties"] = {"area_mm2": round(A, 2),
                                         "I_mm4": round(I, 1),
                                         "c_mm": round(c, 3)}
+        # Traceability — let the engineer verify the number, not just trust it.
+        report["method"] = _METHOD.get(a, "closed-form mechanics of materials")
+        report["reference"] = "Roark's Formulas for Stress & Strain / Shigley's Mechanical Engineering Design"
+        report["assumptions"] = (
+            "Linear-elastic, homogeneous, isotropic material; static load; no stress-"
+            "concentration factor applied. Verify safety-critical parts with FEA and the "
+            "real material datasheet."
+            + (" Printed-part verdict uses a higher FoS bar (anisotropy + brittleness + "
+               "process scatter)." if mat.fdm else ""))
         return report
     except ValueError as e:
         return {"ok": False, "error": str(e)}
